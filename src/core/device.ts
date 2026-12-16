@@ -58,9 +58,10 @@ export interface MicLevel {
   /** Close the mic. */
   stop(): void;
   /**
-   * Watch for the next voice onset, starting at `fromMs` (the moment a tone ended, on the
-   * `Clock.now()` timeline). The adapter ignores its echo guard after `fromMs` and emits at
-   * most one onset per call. A new call replaces the previous one.
+   * Watch for voice onsets, starting at `fromMs` (the moment a tone ended, on the `Clock.now()`
+   * timeline). The adapter applies its echo guard after `fromMs`, then emits an onset each time
+   * the voice starts again after a short silence (a cough, then the answer), until `stop()` or
+   * the next call, which replaces this one.
    */
   watchFrom(fromMs: number): void;
   /** Fired when voice onset is detected; `atMs` is on the same timeline as `Clock.now()`. */

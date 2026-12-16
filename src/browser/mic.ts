@@ -10,6 +10,7 @@ const THRESHOLD_FACTOR = 4; // onset = level above 4 × the noise floor ...
 const MIN_THRESHOLD = 0.01; // ... and never below this absolute RMS level
 const GUARD_MS = 120; // ignore the tone's echo just after it ends
 const POLL_MS = 10;
+const REARM_SILENCE_MS = 250; // after an onset, this much quiet before the next one can fire
 
 interface Open {
   stream: MediaStream;
@@ -24,6 +25,10 @@ export function createBrowserMic(): MicLevel {
   let open: Open | null = null;
   let generation = 0; // bumped by stop(), so a start() still in flight gives up
   let watchFrom: number | null = null;
+  // After an onset, the next waits until the level has stayed under the threshold for a while
+  // (a cough, then the answer). Null while armed.
+  let quietSince: number | null = null;
+  let armed = true;
   let poll: number | null = null;
 
   function level(m: Open): number {
@@ -42,9 +47,16 @@ export function createBrowserMic(): MicLevel {
     if (!open || open.threshold === null || watchFrom === null) return;
     const now = performance.now();
     if (now < watchFrom + GUARD_MS) return;
-    if (level(open) > open.threshold) {
-      watchFrom = null;
-      stopPolling();
+    const loud = level(open) > open.threshold;
+    if (!armed) {
+      if (loud) quietSince = null;
+      else if (quietSince === null) quietSince = now;
+      else if (now - quietSince >= REARM_SILENCE_MS) armed = true;
+      return;
+    }
+    if (loud) {
+      armed = false;
+      quietSince = null;
       for (const l of [...listeners]) l(now);
     }
   }
@@ -104,6 +116,8 @@ export function createBrowserMic(): MicLevel {
     },
     watchFrom(fromMs) {
       watchFrom = fromMs;
+      armed = true;
+      quietSince = null;
       startPolling();
     },
     onVoiceOnset(listener): Unsubscribe {

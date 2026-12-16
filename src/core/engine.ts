@@ -157,7 +157,7 @@ export function createSessionEngine({
   let target: string | null = null; // the character being listened for
   let aliases: AliasList = {}; // the active list, re-read from the saved state each trial
   let toneEndMs = 0;
-  let onsetMs: number | null = null; // voice onset in the current trial, if within the limit
+  let onsetMs: number | null = null; // the latest voice onset in the current trial within the limit
   let unsubscribe: Unsubscribe[] = [];
   // The miss that "I was right" can overturn, while its window is open.
   let overturnable: { limitBeforeMs: number; heard: string } | null = null;
@@ -355,12 +355,19 @@ export function createSessionEngine({
     setView({ phase: 'paused', answer: null });
   }
 
+  /**
+   * A voice onset within the limit gives the recognizer until the later of the limit and the onset
+   * plus the grace period. A later onset replaces an earlier one (a cough that produced no word),
+   * so the answer is timed from the onset just before the word. Onsets after the limit are ignored.
+   */
   function onVoiceOnset(atMs: number) {
-    if (target === null || onsetMs !== null) return;
-    if (atMs - toneEndMs > view.timeLimitMs) return;
+    if (target === null) return;
+    const limitEndMs = toneEndMs + view.timeLimitMs;
+    if (atMs > limitEndMs) return;
     onsetMs = atMs;
     cancelTimer();
-    schedule(Math.max(0, atMs + GRACE_MS - clock.now()), () => void finishTrial(false));
+    const deadlineMs = Math.max(limitEndMs, atMs + GRACE_MS);
+    schedule(Math.max(0, deadlineMs - clock.now()), () => void finishTrial(false));
   }
 
   /**

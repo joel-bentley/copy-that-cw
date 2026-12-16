@@ -548,6 +548,46 @@ describe('session engine: voice-onset timing', () => {
     expect(device.audio.playing).toEqual({ kind: 'buzz' });
   });
 
+  it('a cough early in the window does not cut the time limit short', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    const ch = await nextTrial(device);
+    await device.clock.advance(200);
+    device.mic.emitOnset(); // a cough, no word: its grace period would end before the limit
+    await device.clock.advance(2799); // just inside the 3 s limit
+    expect(engine.getView()).toMatchObject({ phase: 'listening', answer: null });
+    device.recognizer.emit(0, NATO[ch]);
+    expect(engine.getView().answer).toMatchObject({ character: ch, correct: true });
+  });
+
+  it('a later onset replaces a cough: the answer is timed from it and gets its own grace period', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    const ch = await nextTrial(device);
+    await device.clock.advance(500);
+    device.mic.emitOnset(); // cough
+    await device.clock.advance(2000);
+    device.mic.emitOnset(); // the answer, at 2.5 s
+    await device.clock.advance(2400); // 4.9 s: past the limit and the cough's grace, within the answer's
+    expect(engine.getView()).toMatchObject({ phase: 'listening', answer: null });
+    device.recognizer.emit(0, NATO[ch]);
+    expect(engine.getView().answer).toMatchObject({ character: ch, correct: true, responseMs: 2500 });
+  });
+
+  it('an onset after the limit does not replace an earlier one', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    const ch = await nextTrial(device);
+    await device.clock.advance(2900);
+    device.mic.emitOnset();
+    await device.clock.advance(300);
+    device.mic.emitOnset(); // after the limit: ignored
+    await device.clock.advance(2199); // 2.5 s after the first onset
+    expect(engine.getView().phase).toBe('listening');
+    await device.clock.advance(1);
+    expect(engine.getView().answer).toMatchObject({ character: ch, correct: false });
+  });
+
   it('an onset after the limit is a miss, even if the word follows', async () => {
     const { device, engine } = setup();
     engine.play();
