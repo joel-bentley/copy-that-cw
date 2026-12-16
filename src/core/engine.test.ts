@@ -730,3 +730,135 @@ describe('session engine: saved state', () => {
   });
 });
 
+
+describe('session engine: "I was right"', () => {
+  it('pressing within the window makes the miss correct and undoes the limit change', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    const ch = await nextTrial(device);
+    await device.clock.advance(3000); // miss: 3.0 s → 3.45 s
+    expect(engine.getView()).toMatchObject({ answer: { character: ch, correct: false }, iWasRightAvailable: true });
+
+    await device.clock.advance(1000);
+    engine.iWasRight();
+
+    expect(engine.getView()).toMatchObject({
+      answer: { character: ch, correct: true },
+      timeLimitMs: 2910, // back to 3.0 s, then the correct-answer step (× 0.97)
+      iWasRightAvailable: false,
+    });
+    expect(device.storage.doc).toMatchObject({ timeLimitMs: 2910 });
+  });
+
+  it('the button goes away after about 1.5 s, and pressing then does nothing', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    const ch = await nextTrial(device);
+    await device.clock.advance(3000); // miss
+    await device.clock.advance(1499);
+    expect(engine.getView().iWasRightAvailable).toBe(true);
+    await device.clock.advance(1);
+    expect(engine.getView().iWasRightAvailable).toBe(false);
+
+    engine.iWasRight();
+    expect(engine.getView().answer).toMatchObject({ character: ch, correct: false });
+    expect(engine.getView().timeLimitMs).toBeCloseTo(3450);
+    expect(device.storage.doc).toMatchObject({ iWasRightLog: [] });
+  });
+
+  it('is not offered after a correct answer', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    const ch = await nextTrial(device);
+    device.recognizer.emit(0, NATO[ch]);
+    expect(engine.getView()).toMatchObject({ answer: { correct: true }, iWasRightAvailable: false });
+    engine.iWasRight();
+    expect(engine.getView().timeLimitMs).toBeCloseTo(2910);
+  });
+
+  it('the window closes when the next character starts or the session pauses', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    await nextTrial(device);
+    await device.clock.advance(3000); // miss
+    await device.audio.finish(); // buzz
+    await device.audio.finish(); // spoken answer
+    await device.clock.advance(800); // next tone starts, within 1.5 s of the miss
+    expect(device.audio.playing?.kind).toBe('character');
+    expect(engine.getView().iWasRightAvailable).toBe(false);
+    engine.iWasRight();
+    expect(engine.getView().timeLimitMs).toBeCloseTo(3450);
+
+    await device.audio.finish();
+    await device.clock.advance(engine.getView().timeLimitMs); // another miss
+    expect(engine.getView().iWasRightAvailable).toBe(true);
+    engine.pause();
+    expect(engine.getView().iWasRightAvailable).toBe(false);
+    engine.iWasRight();
+    expect(engine.getView().timeLimitMs).toBeCloseTo(3967.5);
+  });
+
+  it('logs the correction with what was heard, the target and the date', async () => {
+    const device = createFakeDevice({ wallClockStartMs: 1_800_000_000_000 });
+    const engine = createSessionEngine({ device });
+    engine.play();
+    await trialFor(device, 'D');
+    device.recognizer.emit(500, 'Bravo'); // heard as another character: a miss
+    await device.clock.advance(700);
+    const pressedAt = 1_800_000_000_000 + device.clock.now();
+    engine.iWasRight();
+
+    expect(device.storage.doc).toMatchObject({ iWasRightLog: [{ heard: 'Bravo', character: 'D', atMs: pressedAt }] });
+  });
+
+  it('logs what was heard before a timeout, and appends to the existing log', async () => {
+    const saved = { version: 1, timeLimitMs: 3000, iWasRightLog: [{ heard: 'sticks', character: '6', atMs: 1234 }] };
+    const device = createFakeDevice({ saved });
+    const engine = createSessionEngine({ device });
+    engine.play();
+    await trialFor(device, 'D');
+    device.recognizer.emit(500, 'flibbert'); // names no character
+    await device.clock.advance(engine.getView().timeLimitMs);
+    engine.iWasRight();
+
+    expect(device.storage.doc).toMatchObject({
+      iWasRightLog: [
+        { heard: 'sticks', character: '6', atMs: 1234 },
+        { heard: 'flibbert', character: 'D' },
+      ],
+    });
+  });
+
+  it('the session summary counts the corrected trial as correct', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    await nextTrial(device);
+    await device.clock.advance(3000); // miss
+    engine.iWasRight();
+    await device.audio.finish(); // buzz
+    await device.audio.finish(); // spoken answer
+    await device.clock.advance(800);
+    await nextTrial(device);
+    await device.clock.advance(engine.getView().timeLimitMs); // a real miss
+    engine.stop();
+
+    expect(engine.getView().summary).toMatchObject({ correct: 1, total: 2, startTimeLimitMs: 3000 });
+    expect(engine.getView().summary!.endTimeLimitMs).toBeCloseTo(3346.5); // 3.0 × 0.97 × 1.15
+  });
+
+  it('never puts what the recognizer heard into the view', async () => {
+    const { device, engine } = setup();
+    const views: unknown[] = [];
+    engine.subscribe((v) => views.push(v));
+    engine.play();
+    await nextTrial(device);
+    device.recognizer.emit(0, 'flibbert');
+    await device.clock.advance(3000); // miss
+    engine.iWasRight();
+    await device.clock.advance(2000);
+
+    expect(device.storage.doc).toMatchObject({ iWasRightLog: [{ heard: 'flibbert' }] });
+    expect(views.length).toBeGreaterThan(0);
+    expect(JSON.stringify(views)).not.toContain('flibbert');
+  });
+});

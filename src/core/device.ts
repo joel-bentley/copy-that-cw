@@ -69,6 +69,8 @@ export type TimerId = number;
 export interface Clock {
   /** Milliseconds on a monotonic timeline. */
   now(): number;
+  /** Wall-clock time (ms since the Unix epoch), for timestamps that are saved. */
+  wallMs(): number;
   setTimeout(callback: () => void, ms: number): TimerId;
   clearTimeout(id: TimerId): void;
 }

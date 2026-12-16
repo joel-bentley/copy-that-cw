@@ -55,6 +55,13 @@ function Session({ view, engine }: { view: ViewState; engine: SessionEngine }) {
           <span className="status">{status(view)}</span>
         )}
       </div>
+      <div className="i-was-right-slot">
+        {view.iWasRightAvailable && (
+          <button className="i-was-right" onClick={() => engine.iWasRight()}>
+            I was right
+          </button>
+        )}
+      </div>
       <div className="controls">
         {paused ? (
           <button className="play" onClick={() => engine.play()}>

@@ -51,6 +51,8 @@ export interface FakeDeviceOptions {
   saved?: unknown;
   /** mic.start() rejects, as if the mic were refused or missing. */
   micFails?: boolean;
+  /** What clock.wallMs() returns at fake time 0 (it then moves with clock.now()). */
+  wallClockStartMs?: number;
 }
 
 export function createFakeDevice(options: FakeDeviceOptions = {}) {
@@ -195,6 +197,7 @@ export function createFakeDevice(options: FakeDeviceOptions = {}) {
     },
     clock: {
       now: () => now,
+      wallMs: () => (options.wallClockStartMs ?? 0) + now,
       setTimeout(cb: () => void, ms: number): TimerId {
         const id = nextId++;
         timers.set(id, { at: now + Math.max(0, ms), cb });

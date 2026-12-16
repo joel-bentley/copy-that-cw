@@ -26,6 +26,8 @@ export const DEFAULT_SETTINGS: EngineSettings = {
 export const READY_MS = 1000;
 /** After a voice onset within the limit, how long the recognizer has to report a word naming a character. */
 export const GRACE_MS = 2500;
+/** How long the "I was right" button shows after a miss. */
+export const I_WAS_RIGHT_MS = 1500;
 /** Pause after feedback before the next character. */
 export const NEXT_TRIAL_DELAY_MS = 800;
 
@@ -50,6 +52,8 @@ export interface ViewState {
   answer: Answer | null;
   /** Set in the 'summary' phase. */
   summary: Summary | null;
+  /** True for about 1.5 s after a miss: the "I was right" button shows. */
+  iWasRightAvailable: boolean;
 }
 
 export interface Answer {
@@ -76,6 +80,8 @@ export interface SessionEngine {
   appBackgrounded(): void;
   /** Leave the summary for Home. */
   closeSummary(): void;
+  /** Overturn the last miss (only while `iWasRightAvailable`): it becomes correct and its limit change is undone. */
+  iWasRight(): void;
   getView(): ViewState;
   subscribe(listener: (view: ViewState) => void): Unsubscribe;
 }
@@ -97,6 +103,7 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
     timeLimitMs: loadSavedState(device.storage).timeLimitMs,
     answer: null,
     summary: null,
+    iWasRightAvailable: false,
   };
   // Bumped whenever the session stops running (pause, stop, end), so callbacks from
   // before that (sounds, timers) do nothing.
@@ -112,6 +119,9 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
   let toneEndMs = 0;
   let onsetMs: number | null = null; // voice onset in the current trial, if within the limit
   let unsubscribe: Unsubscribe[] = [];
+  // The miss that "I was right" can overturn, while its window is open.
+  let overturnable: { limitBeforeMs: number; heard: string } | null = null;
+  let iWasRightTimer: TimerId | null = null;
 
   function setView(patch: Partial<ViewState>) {
     view = { ...view, ...patch };
@@ -139,6 +149,7 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
   async function startTrial() {
     const s = session;
     const ch = pickCharacter();
+    closeIWasRightWindow();
     setView({ phase: 'playing', answer: null });
     await audio.playCharacter(ch, settings.wpm, settings.toneHz);
     if (s !== session) return;
@@ -158,12 +169,20 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
     target = null;
     cancelTimer();
     tracker.closeTrial();
+    const heard = tracker.heard;
     totalCount++;
     if (correct) correctCount++;
     const responseMs = correct ? (onsetMs ?? clock.now()) - toneEndMs : null;
-    const timeLimitMs = nextTimeLimit(view.timeLimitMs, correct);
+    const limitBeforeMs = view.timeLimitMs;
+    const timeLimitMs = nextTimeLimit(limitBeforeMs, correct);
     updateSavedState(device.storage, (state) => ({ ...state, timeLimitMs }));
-    setView({ phase: 'feedback', answer: { character: ch, correct, responseMs }, timeLimitMs });
+    if (!correct) openIWasRightWindow(limitBeforeMs, heard);
+    setView({
+      phase: 'feedback',
+      answer: { character: ch, correct, responseMs },
+      timeLimitMs,
+      iWasRightAvailable: !correct,
+    });
     if (correct) {
       await audio.playChime();
     } else {
@@ -178,6 +197,41 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
       return;
     }
     schedule(NEXT_TRIAL_DELAY_MS, () => void startTrial());
+  }
+
+  // `heard` is kept here only for the log: it must never reach the view.
+  function openIWasRightWindow(limitBeforeMs: number, heard: string) {
+    overturnable = { limitBeforeMs, heard };
+    const s = session;
+    iWasRightTimer = clock.setTimeout(() => {
+      iWasRightTimer = null;
+      if (s === session) closeIWasRightWindow();
+    }, I_WAS_RIGHT_MS);
+  }
+
+  function closeIWasRightWindow() {
+    if (iWasRightTimer !== null) clock.clearTimeout(iWasRightTimer);
+    iWasRightTimer = null;
+    overturnable = null;
+    if (view.iWasRightAvailable) setView({ iWasRightAvailable: false });
+  }
+
+  function iWasRight() {
+    if (overturnable === null || view.answer === null) return;
+    const { limitBeforeMs, heard } = overturnable;
+    const character = view.answer.character;
+    closeIWasRightWindow();
+    correctCount++;
+    // Ticket 07: if finishTrial records a per-character outcome, flip that trial's outcome to
+    // correct here too (responseMs stays null: a corrected miss has no trusted response time).
+    const timeLimitMs = nextTimeLimit(limitBeforeMs, true);
+    const entry = { heard, character, atMs: clock.wallMs() };
+    updateSavedState(device.storage, (state) => ({
+      ...state,
+      timeLimitMs,
+      iWasRightLog: [...state.iWasRightLog, entry],
+    }));
+    setView({ answer: { ...view.answer, correct: true }, timeLimitMs });
   }
 
   function elapsedMs(): number {
@@ -201,6 +255,7 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
   function halt() {
     session++;
     cancelTimer();
+    closeIWasRightWindow();
     audio.stop();
     target = null;
     tracker.closeTrial();
@@ -272,6 +327,7 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
       else if (view.phase !== 'paused') return;
       showSummary();
     },
+    iWasRight,
     closeSummary() {
       if (view.phase === 'summary') setView({ phase: 'idle', summary: null });
     },

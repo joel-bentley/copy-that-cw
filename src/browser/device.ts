@@ -15,6 +15,7 @@ export function createBrowserDevice(): Device {
     mic: createBrowserMic(),
     clock: {
       now: () => performance.now(),
+      wallMs: () => Date.now(),
       setTimeout: (cb, ms) => window.setTimeout(cb, ms),
       clearTimeout: (id) => window.clearTimeout(id),
     },
