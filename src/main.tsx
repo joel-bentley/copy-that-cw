@@ -1,15 +1,19 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createBrowserDevice } from './browser/device';
+import { onAppBackgrounded } from './browser/lifecycle';
 import { registerServiceWorker } from './browser/serviceWorker';
+import { createCore } from './core/app';
 import { App } from './ui/App';
 import './ui/app.css';
 
-const device = createBrowserDevice();
+const { engine, progress } = createCore({ device: createBrowserDevice() });
+// Leaving the app (or the screen turning off) pauses a running session.
+onAppBackgrounded(() => engine.appBackgrounded());
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App device={device} />
+    <App engine={engine} progress={progress} />
   </StrictMode>,
 );
 

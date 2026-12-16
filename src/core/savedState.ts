@@ -71,6 +71,11 @@ export function changeSettings(settings: SavedSettings, change: Partial<SavedSet
   return next;
 }
 
+/** Whether `group` may be turned off: never the last enabled one (a session always has characters). */
+export function canTurnOffGroup(settings: SavedSettings, group: Group): boolean {
+  return settings.groups.some((g) => g !== group);
+}
+
 export function defaultSavedState(): SavedState {
   return {
     version: SCHEMA_VERSION,

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { createCore } from './app';
 import { createSessionEngine, type EngineSettings, type ViewState } from './engine';
+import { createProgress } from './progress';
 import { createFakeDevice, type FakeDevice } from './testing/fakeDevice';
 
 // Seam 1: the session engine driven through its public commands and view state,
@@ -22,9 +24,12 @@ const otherLetter = (ch: string) => (ch === 'B' ? 'D' : 'B');
 
 function setup(settings?: Partial<EngineSettings>, seed = 1) {
   const device = createFakeDevice({ seed });
-  const engine = createSessionEngine({ device, settings });
-  return { device, engine };
+  const { engine, progress } = createCore({ device, settings });
+  return { device, engine, progress };
 }
+
+/** The progress service over a saved document, as a fresh app start would see it. */
+const savedProgress = (saved: unknown) => createProgress({ storage: createFakeDevice({ saved }).storage });
 
 /** Advance time until a character tone is playing; returns it. */
 async function untilTone(device: FakeDevice): Promise<string> {
@@ -963,14 +968,14 @@ describe('session engine: scheduler', () => {
 
 describe('session engine: character stats', () => {
   it('lists every character, untried until it has been scored', () => {
-    const { engine } = setup();
-    const stats = engine.characterStats();
+    const { progress } = setup();
+    const stats = progress.characterStats();
     expect(stats.map((s) => s.character).join('')).toBe('ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,/?');
     for (const s of stats) expect(s).toMatchObject({ tried: false, accuracy: null, averageResponseMs: null });
   });
 
   it('records accuracy and average response time per character, and they survive a new engine', async () => {
-    const { device, engine } = setup({ groups: ['symbols'], sessionLengthMs: 3_600_000 });
+    const { device, engine, progress } = setup({ groups: ['symbols'], sessionLengthMs: 3_600_000 });
     engine.play();
     await trialFor(device, '/');
     await device.clock.advance(600);
@@ -984,9 +989,9 @@ describe('session engine: character stats', () => {
     await device.clock.advance(engine.getView().timeLimitMs); // timed out
 
     const slash = (e: { characterStats(): { character: string }[] }) => e.characterStats().find((s) => s.character === '/');
-    expect(slash(engine)).toMatchObject({ tried: true, accuracy: 0.5, averageResponseMs: 800 });
+    expect(slash(progress)).toMatchObject({ tried: true, accuracy: 0.5, averageResponseMs: 800 });
 
-    const reloaded = createSessionEngine({ device: createFakeDevice({ saved: device.storage.doc }) });
+    const reloaded = savedProgress(device.storage.doc);
     expect(slash(reloaded)).toMatchObject({ tried: true, accuracy: 0.5, averageResponseMs: 800 });
   });
 
@@ -1006,7 +1011,7 @@ describe('session engine: character stats', () => {
     }
     numbersOnly.stop();
 
-    const lettersAgain = createSessionEngine({ device: createFakeDevice({ saved: device.storage.doc }) });
+    const lettersAgain = savedProgress(device.storage.doc);
     expect(lettersAgain.characterStats().find((s) => s.character === letter)).toMatchObject({ tried: true, accuracy: 1 });
     expect(lettersAgain.characterStats().filter((s) => s.tried && /[0-9]/.test(s.character)).length).toBeGreaterThan(0);
   });
@@ -1071,7 +1076,7 @@ describe('session engine: "I was right"', () => {
     await device.clock.advance(3000); // miss
     engine.iWasRight();
 
-    const reloaded = createSessionEngine({ device: createFakeDevice({ saved: device.storage.doc }) });
+    const reloaded = savedProgress(device.storage.doc);
     expect(reloaded.characterStats().find((s) => s.character === ch)).toMatchObject({ tried: true, accuracy: 1 });
   });
 
@@ -1201,14 +1206,14 @@ describe('session engine: settings', () => {
   });
 
   it('changed speed, tone and session length apply to the next session, and are saved', async () => {
-    const { device, engine } = setup();
+    const { device, engine, progress } = setup();
     engine.play();
     await untilTone(device);
     engine.stop();
     engine.closeSummary();
 
-    expect(engine.changeSettings({ wpm: 15, toneHz: 450, sessionMinutes: 1 })).toMatchObject({ wpm: 15, toneHz: 450, sessionMinutes: 1 });
-    expect(engine.getSettings()).toEqual({ wpm: 15, toneHz: 450, sessionMinutes: 1, groups: ['letters'] });
+    expect(progress.changeSettings({ wpm: 15, toneHz: 450, sessionMinutes: 1 })).toMatchObject({ wpm: 15, toneHz: 450, sessionMinutes: 1 });
+    expect(progress.getSettings()).toEqual({ wpm: 15, toneHz: 450, sessionMinutes: 1, groups: ['letters'] });
     const startedMs = device.clock.now();
     engine.play();
     await untilTone(device);
@@ -1218,30 +1223,39 @@ describe('session engine: settings', () => {
     expect(lengthMs).toBeGreaterThanOrEqual(60_000);
     expect(lengthMs).toBeLessThan(75_000);
 
-    const reloaded = createSessionEngine({ device: createFakeDevice({ saved: device.storage.doc }) });
+    const reloaded = savedProgress(device.storage.doc);
     expect(reloaded.getSettings()).toEqual({ wpm: 15, toneHz: 450, sessionMinutes: 1, groups: ['letters'] });
   });
 
   it('will not turn off the last enabled group', () => {
-    const { device, engine } = setup();
-    expect(engine.changeSettings({ groups: [] })).toMatchObject({ groups: ['letters'] });
-    engine.changeSettings({ groups: ['numbers'] });
-    expect(engine.changeSettings({ groups: [] })).toMatchObject({ groups: ['numbers'] });
-    const reloaded = createSessionEngine({ device: createFakeDevice({ saved: device.storage.doc }) });
+    const { device, progress } = setup();
+    expect(progress.changeSettings({ groups: [] })).toMatchObject({ groups: ['letters'] });
+    progress.changeSettings({ groups: ['numbers'] });
+    expect(progress.changeSettings({ groups: [] })).toMatchObject({ groups: ['numbers'] });
+    const reloaded = savedProgress(device.storage.doc);
     expect(reloaded.getSettings().groups).toEqual(['numbers']);
   });
 
+  it('says which groups can be turned off: any but the last one enabled', () => {
+    const { progress } = setup();
+    const only = progress.changeSettings({ groups: ['numbers'] });
+    expect(progress.canTurnOffGroup(only, 'numbers')).toBe(false);
+    const two = progress.changeSettings({ groups: ['numbers', 'symbols'] });
+    expect(progress.canTurnOffGroup(two, 'numbers')).toBe(true);
+    expect(progress.canTurnOffGroup(two, 'symbols')).toBe(true);
+  });
+
   it('keeps numbers within their ranges', () => {
-    const { engine } = setup();
-    expect(engine.changeSettings({ wpm: 99, toneHz: 50, sessionMinutes: 0 })).toEqual({
+    const { progress } = setup();
+    expect(progress.changeSettings({ wpm: 99, toneHz: 50, sessionMinutes: 0 })).toEqual({
       wpm: 40, toneHz: 400, sessionMinutes: 1, groups: ['letters'],
     });
-    expect(engine.changeSettings({ wpm: 2, toneHz: 5000, sessionMinutes: 45 })).toMatchObject({ wpm: 5, toneHz: 1000, sessionMinutes: 30 });
+    expect(progress.changeSettings({ wpm: 2, toneHz: 5000, sessionMinutes: 45 })).toMatchObject({ wpm: 5, toneHz: 1000, sessionMinutes: 30 });
   });
 
   it('turning on Numbers and Symbols brings them into play next session', async () => {
-    const { device, engine } = setup();
-    engine.changeSettings({ groups: ['letters', 'numbers', 'symbols'], sessionMinutes: 30 });
+    const { device, engine, progress } = setup();
+    progress.changeSettings({ groups: ['letters', 'numbers', 'symbols'], sessionMinutes: 30 });
     engine.play();
     const played = new Set<string>();
     for (let i = 0; i < 150; i++) {
@@ -1305,8 +1319,8 @@ describe('session engine: reset progress', () => {
 
   it('clears stats, the time limit and the "I was right" log, and keeps settings and alias changes', () => {
     const device = createFakeDevice({ saved });
-    const engine = createSessionEngine({ device });
-    engine.resetProgress();
+    const { engine, progress } = createCore({ device });
+    progress.resetProgress();
     expect(device.storage.doc).toEqual({
       version: 1,
       settings: saved.settings,
@@ -1316,13 +1330,13 @@ describe('session engine: reset progress', () => {
       aliases: saved.aliases,
     });
     expect(engine.getView().timeLimitMs).toBe(3000);
-    expect(engine.characterStats().every((s) => !s.tried)).toBe(true);
+    expect(progress.characterStats().every((s) => !s.tried)).toBe(true);
   });
 
   it('the next session starts from the reset limit', async () => {
     const device = createFakeDevice({ saved });
-    const engine = createSessionEngine({ device });
-    engine.resetProgress();
+    const { engine, progress } = createCore({ device });
+    progress.resetProgress();
     engine.play();
     await nextTrial(device);
     await device.clock.advance(2999);
@@ -1333,10 +1347,10 @@ describe('session engine: reset progress', () => {
 
   it('does nothing during a session', async () => {
     const device = createFakeDevice({ saved });
-    const engine = createSessionEngine({ device });
+    const { engine, progress } = createCore({ device });
     engine.play();
     await untilTone(device);
-    engine.resetProgress();
+    progress.resetProgress();
     expect(device.storage.doc).toMatchObject({ timeLimitMs: 1500, iWasRightLog: saved.iWasRightLog });
   });
 });
@@ -1353,16 +1367,16 @@ describe('session engine: mishearing list', () => {
   }
 
   it('a heard word corrected to the same character twice is suggested, with its count', async () => {
-    const { device, engine } = setup({ sessionLengthMs: 3_600_000 });
+    const { device, engine, progress } = setup({ sessionLengthMs: 3_600_000 });
     engine.play();
     await correctMishearing(device, engine, 'D', 'Meal');
     await correctMishearing(device, engine, 'D', 'meal.');
     await correctMishearing(device, engine, 'D', 'meal');
-    expect(engine.aliasSuggestions()).toEqual([{ word: 'meal', character: 'D', count: 3 }]);
+    expect(progress.aliasSuggestions()).toEqual([{ word: 'meal', character: 'D', count: 3 }]);
   });
 
   it('a word corrected only once is not suggested, and silence is never suggested', async () => {
-    const { device, engine } = setup({ sessionLengthMs: 3_600_000 });
+    const { device, engine, progress } = setup({ sessionLengthMs: 3_600_000 });
     engine.play();
     await correctMishearing(device, engine, 'D', 'meal');
     for (let i = 0; i < 2; i++) {
@@ -1370,15 +1384,15 @@ describe('session engine: mishearing list', () => {
       await device.clock.advance(engine.getView().timeLimitMs); // nothing heard
       engine.iWasRight();
     }
-    expect(engine.aliasSuggestions()).toEqual([]);
+    expect(progress.aliasSuggestions()).toEqual([]);
   });
 
   it('a word corrected to two different characters once each is not suggested', async () => {
-    const { device, engine } = setup({ sessionLengthMs: 3_600_000 });
+    const { device, engine, progress } = setup({ sessionLengthMs: 3_600_000 });
     engine.play();
     await correctMishearing(device, engine, 'D', 'meal');
     await correctMishearing(device, engine, 'K', 'meal');
-    expect(engine.aliasSuggestions()).toEqual([]);
+    expect(progress.aliasSuggestions()).toEqual([]);
   });
 
   it("a word that is another character's answer or alias is never suggested", async () => {
@@ -1391,18 +1405,17 @@ describe('session engine: mishearing list', () => {
       ],
       aliases: { added: { D: ['meal'] }, removed: {} },
     };
-    const engine = createSessionEngine({ device: createFakeDevice({ saved }) });
-    expect(engine.aliasSuggestions()).toEqual([]);
+    expect(savedProgress(saved).aliasSuggestions()).toEqual([]);
   });
 
   it('Add: the alias is accepted from the next trial and the suggestion goes away', async () => {
-    const { device, engine } = setup({ sessionLengthMs: 3_600_000 });
+    const { device, engine, progress } = setup({ sessionLengthMs: 3_600_000 });
     engine.play();
     await correctMishearing(device, engine, 'D', 'meal');
     await correctMishearing(device, engine, 'D', 'meal');
-    engine.addAlias('D', 'meal');
-    expect(engine.aliasSuggestions()).toEqual([]);
-    expect(engine.aliasList().find((c) => c.character === 'D')?.aliases).toEqual([
+    progress.addAlias('D', 'meal');
+    expect(progress.aliasSuggestions()).toEqual([]);
+    expect(progress.aliasList().find((c) => c.character === 'D')?.aliases).toEqual([
       { word: 'deal', builtIn: true },
       { word: 'meal', builtIn: false },
     ]);
@@ -1411,22 +1424,22 @@ describe('session engine: mishearing list', () => {
     device.recognizer.emit(index++, 'meal');
     expect(engine.getView().answer).toMatchObject({ character: 'D', correct: true });
 
-    const reloaded = createSessionEngine({ device: createFakeDevice({ saved: device.storage.doc }) });
+    const reloaded = savedProgress(device.storage.doc);
     expect(reloaded.aliasList().find((c) => c.character === 'D')?.aliases).toContainEqual({ word: 'meal', builtIn: false });
   });
 
   it('Add ignores a word that already names another character', () => {
     const device = createFakeDevice();
-    const engine = createSessionEngine({ device });
-    engine.addAlias('V', 'zulu');
-    engine.addAlias('S', 'sticks');
-    expect(engine.aliasList().find((c) => c.character === 'V' || c.character === 'S')).toBeUndefined();
+    const { progress } = createCore({ device });
+    progress.addAlias('V', 'zulu');
+    progress.addAlias('S', 'sticks');
+    expect(progress.aliasList().find((c) => c.character === 'V' || c.character === 'S')).toBeUndefined();
   });
 
   it('Remove a built-in alias: it is no longer accepted, and only the removal is saved', async () => {
-    const { device, engine } = setup({ groups: ['numbers'], sessionLengthMs: 3_600_000 });
-    engine.removeAlias('6', 'sticks');
-    expect(engine.aliasList().find((c) => c.character === '6')).toBeUndefined();
+    const { device, engine, progress } = setup({ groups: ['numbers'], sessionLengthMs: 3_600_000 });
+    progress.removeAlias('6', 'sticks');
+    expect(progress.aliasList().find((c) => c.character === '6')).toBeUndefined();
     expect(device.storage.doc).toMatchObject({ aliases: { added: {}, removed: { '6': ['sticks'] } } });
 
     engine.play();
@@ -1439,8 +1452,8 @@ describe('session engine: mishearing list', () => {
   it('Remove an added alias: it is no longer accepted', async () => {
     const saved = { version: 1, aliases: { added: { D: ['meal'] }, removed: {} } };
     const device = createFakeDevice({ saved });
-    const engine = createSessionEngine({ device, settings: { sessionLengthMs: 3_600_000 } });
-    engine.removeAlias('D', 'meal');
+    const { engine, progress } = createCore({ device, settings: { sessionLengthMs: 3_600_000 } });
+    progress.removeAlias('D', 'meal');
     expect(device.storage.doc).toMatchObject({ aliases: { added: {}, removed: {} } });
     engine.play();
     await trialFor(device, 'D');
@@ -1450,18 +1463,18 @@ describe('session engine: mishearing list', () => {
   });
 
   it('a removal during a session applies from the next trial', async () => {
-    const { device, engine } = setup({ groups: ['numbers'], sessionLengthMs: 3_600_000 });
+    const { device, engine, progress } = setup({ groups: ['numbers'], sessionLengthMs: 3_600_000 });
     engine.play();
     await trialFor(device, '6');
-    engine.removeAlias('6', 'sticks');
+    progress.removeAlias('6', 'sticks');
     device.recognizer.emit(index++, 'sticks'); // this trial still uses the list it started with
     expect(engine.getView().answer).toMatchObject({ character: '6', correct: true });
   });
 
   it('lists the accepted mishearings by character in table order', () => {
-    const engine = createSessionEngine({ device: createFakeDevice() });
-    expect(engine.aliasList().map((c) => c.character)).toEqual(['D', 'T', '4', '5', '6', '7', '9', '/']);
-    expect(engine.aliasList().find((c) => c.character === '5')?.aliases).toEqual([
+    const progress = savedProgress(null);
+    expect(progress.aliasList().map((c) => c.character)).toEqual(['D', 'T', '4', '5', '6', '7', '9', '/']);
+    expect(progress.aliasList().find((c) => c.character === '5')?.aliases).toEqual([
       { word: 'fist', builtIn: true },
       { word: 'feist', builtIn: true },
       { word: 'ice', builtIn: true },
@@ -1470,10 +1483,10 @@ describe('session engine: mishearing list', () => {
 
   it("a built-in alias shipped in a later update shows up without undoing the learner's removals", () => {
     const device = createFakeDevice();
-    createSessionEngine({ device, builtInAliases: { '5': ['fist', 'ice'] } }).removeAlias('5', 'ice');
+    createProgress({ storage: device.storage, builtInAliases: { '5': ['fist', 'ice'] } }).removeAlias('5', 'ice');
 
-    const updated = createSessionEngine({
-      device: createFakeDevice({ saved: device.storage.doc }),
+    const updated = createProgress({
+      storage: createFakeDevice({ saved: device.storage.doc }).storage,
       builtInAliases: { '5': ['fist', 'ice', 'fifes'] },
     });
     expect(updated.aliasList()).toEqual([

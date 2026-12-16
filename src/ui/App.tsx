@@ -1,12 +1,16 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
-import { onAppBackgrounded } from '../browser/lifecycle';
-import type { Device } from '../core/device';
-import { createSessionEngine, type Problem, type SessionEngine, type Summary, type ViewState } from '../core/engine';
+import { useState, useSyncExternalStore } from 'react';
+import type { Core } from '../core/app';
+import type { Problem, SessionEngine, Summary, ViewState } from '../core/engine';
 import type { Group } from '../core/forms';
+import type { Progress } from '../core/progress';
 import { SETTING_RANGES, type SavedSettings } from '../core/savedState';
 import type { CharacterReport } from '../core/stats';
 
 const seconds = (ms: number) => (ms / 1000).toFixed(1) + ' s';
+
+function TimeLimit({ ms }: { ms: number }) {
+  return <p className="limit">Time limit {seconds(ms)}</p>;
+}
 
 const PROBLEM_MESSAGES: Record<Problem, string> = {
   'recognizer-stopped': 'Speech recognition stopped – check connection, then press Play',
@@ -23,17 +27,15 @@ function ProblemMessage({ problem }: { problem: Problem | null }) {
   ) : null;
 }
 
-export function App({ device }: { device: Device }) {
-  const [engine] = useState<SessionEngine>(() => createSessionEngine({ device }));
+export function App({ engine, progress }: Core) {
   const view = useSyncExternalStore(engine.subscribe, engine.getView);
-  useEffect(() => onAppBackgrounded(() => engine.appBackgrounded()), [engine]);
   const [screen, setScreen] = useState<'home' | 'stats' | 'settings'>('home');
 
   if (view.phase === 'idle' && screen === 'stats') {
-    return <StatsScreen stats={engine.characterStats()} onBack={() => setScreen('home')} />;
+    return <StatsScreen stats={progress.characterStats()} onBack={() => setScreen('home')} />;
   }
   if (view.phase === 'idle' && screen === 'settings') {
-    return <SettingsScreen engine={engine} onBack={() => setScreen('home')} />;
+    return <SettingsScreen progress={progress} onBack={() => setScreen('home')} />;
   }
   if (view.phase === 'idle') {
     return (
@@ -43,7 +45,7 @@ export function App({ device }: { device: Device }) {
         <button className="play" onClick={() => engine.play()}>
           Play
         </button>
-        <p className="limit">Time limit {seconds(view.timeLimitMs)}</p>
+        <TimeLimit ms={view.timeLimitMs} />
         <nav className="links">
           <button className="link" onClick={() => setScreen('stats')}>
             Stats
@@ -81,7 +83,7 @@ function Session({ view, engine }: { view: ViewState; engine: SessionEngine }) {
   const paused = view.phase === 'paused';
   return (
     <main className="session">
-      <p className="limit">Time limit {seconds(view.timeLimitMs)}</p>
+      <TimeLimit ms={view.timeLimitMs} />
       <ProblemMessage problem={view.problem} />
       <div className="stage">
         {answer ? (
@@ -162,9 +164,9 @@ function StatsScreen({ stats, onBack }: { stats: CharacterReport[]; onBack: () =
 
 const GROUP_LABELS: Record<Group, string> = { letters: 'Letters', numbers: 'Numbers', symbols: 'Symbols' };
 
-function SettingsScreen({ engine, onBack }: { engine: SessionEngine; onBack: () => void }) {
-  const [settings, setSettings] = useState<SavedSettings>(() => engine.getSettings());
-  const change = (c: Partial<SavedSettings>) => setSettings(engine.changeSettings(c));
+function SettingsScreen({ progress, onBack }: { progress: Progress; onBack: () => void }) {
+  const [settings, setSettings] = useState<SavedSettings>(() => progress.getSettings());
+  const change = (c: Partial<SavedSettings>) => setSettings(progress.changeSettings(c));
   const toggleGroup = (g: Group, on: boolean) =>
     change({ groups: on ? [...settings.groups, g] : settings.groups.filter((x) => x !== g) });
   const [revision, setRevision] = useState(0);
@@ -199,14 +201,14 @@ function SettingsScreen({ engine, onBack }: { engine: SessionEngine; onBack: () 
           <legend>Characters</legend>
           {(Object.keys(GROUP_LABELS) as Group[]).map((g) => {
             const on = settings.groups.includes(g);
-            const last = on && settings.groups.length === 1;
+            const locked = on && !progress.canTurnOffGroup(settings, g);
             return (
               <label key={g}>
                 <input
                   type="checkbox"
                   role="switch"
                   checked={on}
-                  disabled={last}
+                  disabled={locked}
                   onChange={(e) => toggleGroup(g, e.target.checked)}
                 />
                 {GROUP_LABELS[g]}
@@ -216,13 +218,13 @@ function SettingsScreen({ engine, onBack }: { engine: SessionEngine; onBack: () 
         </fieldset>
       </section>
 
-      <MishearingList key={revision} engine={engine} />
+      <MishearingList key={revision} progress={progress} />
 
       <section>
         <h2>Progress</h2>
         <ResetProgress
           onReset={() => {
-            engine.resetProgress();
+            progress.resetProgress();
             setRevision((r) => r + 1); // the "I was right" log is gone: refresh the suggestions
           }}
         />
@@ -236,8 +238,8 @@ function SettingsScreen({ engine, onBack }: { engine: SessionEngine; onBack: () 
 }
 
 /** Accepted mishearings by character (each removable) and suggestions from "I was right" corrections. */
-function MishearingList({ engine }: { engine: SessionEngine }) {
-  const read = () => ({ list: engine.aliasList(), suggestions: engine.aliasSuggestions() });
+function MishearingList({ progress }: { progress: Progress }) {
+  const read = () => ({ list: progress.aliasList(), suggestions: progress.aliasSuggestions() });
   const [{ list, suggestions }, setState] = useState(read);
   const act = (fn: () => void) => {
     fn();
@@ -255,7 +257,7 @@ function MishearingList({ engine }: { engine: SessionEngine }) {
               <span>
                 “{s.word}” → <strong>{s.character}</strong>, corrected {s.count} times
               </span>
-              <button className="alias-add" onClick={() => act(() => engine.addAlias(s.character, s.word))}>
+              <button className="alias-add" onClick={() => act(() => progress.addAlias(s.character, s.word))}>
                 Add
               </button>
             </li>
@@ -276,7 +278,7 @@ function MishearingList({ engine }: { engine: SessionEngine }) {
                     <button
                       className="alias-remove"
                       aria-label={`Remove “${word}” for ${character}`}
-                      onClick={() => act(() => engine.removeAlias(character, word))}
+                      onClick={() => act(() => progress.removeAlias(character, word))}
                     >
                       ×
                     </button>
