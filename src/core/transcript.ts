@@ -43,6 +43,16 @@ export class TranscriptTracker {
     this.open = false;
   }
 
+  /**
+   * The recognizer restarted: its new session numbers results from 0 again, so forget the old
+   * transcripts. Anything the new session hears is new speech.
+   */
+  recognizerRestarted(): void {
+    this.latest.clear();
+    this.snapshot.clear();
+    this.interim.clear();
+  }
+
   /** Record a result; returns the text it adds since the tone ended ('' if none or ignored). */
   observe(result: RecognitionResult): string {
     const transcript = result.alternatives[0] ?? '';

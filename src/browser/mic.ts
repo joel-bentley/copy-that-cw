@@ -1,6 +1,6 @@
 // Browser mic level adapter: getUserMedia + AnalyserNode, polled for voice onset.
 // Lifted from the Step 0 test page (spike/speech-test). Runs alongside speech recognition.
-import type { MicLevel, Unsubscribe } from '../core/device';
+import type { MicError, MicLevel, Unsubscribe } from '../core/device';
 import { audioContext } from './audio';
 
 const CALIBRATE_MS = 600; // noise-floor calibration window
@@ -58,9 +58,17 @@ export function createBrowserMic(): MicLevel {
   return {
     async start() {
       const g = ++generation;
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true },
-      });
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true },
+        });
+      } catch (e) {
+        // Permission refused (or blocked for this site): the core shows a message.
+        const name = (e as { name?: unknown } | null)?.name;
+        if (name === 'NotAllowedError' || name === 'SecurityError') throw { kind: 'not-allowed' } satisfies MicError;
+        throw e;
+      }
       if (g !== generation) {
         for (const t of stream.getTracks()) t.stop();
         return;
