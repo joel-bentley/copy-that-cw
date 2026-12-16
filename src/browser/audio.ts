@@ -67,6 +67,15 @@ function playTones(tones: { startS: number; durationS: number; hz: number }[], t
 
 export function createBrowserAudio(): Audio {
   return {
+    prepare() {
+      audioContext();
+      // iOS only lets speechSynthesis talk later if it first spoke inside a user gesture.
+      if ('speechSynthesis' in window) {
+        const u = new SpeechSynthesisUtterance('');
+        u.volume = 0;
+        speechSynthesis.speak(u);
+      }
+    },
     playCharacter(ch, wpm, hz) {
       const { tones } = toneSchedule(ch, wpm);
       return playTones(tones.map((t) => ({ startS: t.startMs / 1000, durationS: t.durationMs / 1000, hz })));

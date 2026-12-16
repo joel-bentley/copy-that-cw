@@ -6,6 +6,12 @@
 export type Unsubscribe = () => void;
 
 export interface Audio {
+  /**
+   * Unlock audio output (create/resume the audio context, prime speech synthesis).
+   * Must be called synchronously from a user gesture, e.g. the Play button: iOS only
+   * allows sound that was first started from one.
+   */
+  prepare(): void;
   /** Play a character's Morse tone. Resolves when the tone has finished sounding. */
   playCharacter(ch: string, wpm: number, hz: number): Promise<void>;
   /** Two-note "correct" chime. Resolves when finished. */

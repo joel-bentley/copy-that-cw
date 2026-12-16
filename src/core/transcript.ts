@@ -1,0 +1,61 @@
+// Transcript tracker: turns the recognizer's growing, rewritten and late results into
+// "words that are new since the tone ended". Pure: no browser or React imports.
+import type { RecognitionResult } from './device';
+
+const words = (s: string) => s.trim().split(/\s+/).filter(Boolean);
+const same = (a: string, b: string) => a.toLowerCase().replace(/[^a-z0-9]/g, '') === b.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+/**
+ * Sees every recognizer result for the whole session (so it always knows each result's
+ * latest transcript), but only reports new text while a trial is open:
+ * - when a trial opens (tone end), each result index's transcript is snapshotted;
+ * - a result that grows from its snapshot counts only the added words;
+ * - a result that no longer starts with its snapshot was rewritten and counts in full;
+ * - a final result for an index that existed at tone end, with no interim result for it
+ *   in this trial, is a late leftover and is ignored;
+ * - so is a final result, with no interim, that just repeats what was heard last trial;
+ * - nothing counts while the trial is closed (the app is making sound).
+ */
+export class TranscriptTracker {
+  private latest = new Map<number, string>();
+  private snapshot = new Map<number, string>();
+  private interim = new Set<number>();
+  private open = false;
+  private heardThisTrial = '';
+  private heardLastTrial = '';
+
+  /** The tone has ended: start counting new words. */
+  openTrial(): void {
+    this.snapshot = new Map(this.latest);
+    this.interim.clear();
+    this.heardThisTrial = '';
+    this.open = true;
+  }
+
+  /** The trial is over (or the app is about to make sound): stop counting. */
+  closeTrial(): void {
+    if (this.open) this.heardLastTrial = this.heardThisTrial;
+    this.open = false;
+  }
+
+  /** Record a result; returns the text it adds since the tone ended ('' if none or ignored). */
+  observe(result: RecognitionResult): string {
+    const transcript = result.alternatives[0] ?? '';
+    this.latest.set(result.index, transcript);
+    if (!this.open) return '';
+
+    const sawInterim = this.interim.has(result.index);
+    if (!result.isFinal) this.interim.add(result.index);
+    if (result.isFinal && !sawInterim && this.snapshot.has(result.index)) return '';
+
+    const now = words(transcript);
+    const before = words(this.snapshot.get(result.index) ?? '');
+    const grew = before.length <= now.length && before.every((w, k) => same(w, now[k]));
+    const fresh = (grew ? now.slice(before.length) : now).join(' ');
+    if (!fresh) return '';
+
+    if (result.isFinal && !sawInterim && this.heardLastTrial && same(fresh, this.heardLastTrial)) return '';
+    this.heardThisTrial = fresh;
+    return fresh;
+  }
+}

@@ -1,0 +1,331 @@
+import { describe, expect, it } from 'vitest';
+import { createSessionEngine, type EngineSettings } from './engine';
+import { createFakeDevice, type FakeDevice } from './testing/fakeDevice';
+
+// Seam 1: the session engine driven through its public commands and view state,
+// observed through the fake device.
+
+const NATO: Record<string, string> = {
+  A: 'Alpha', B: 'Bravo', C: 'Charlie', D: 'Delta', E: 'Echo', F: 'Foxtrot', G: 'Golf', H: 'Hotel',
+  I: 'India', J: 'Juliet', K: 'Kilo', L: 'Lima', M: 'Mike', N: 'November', O: 'Oscar', P: 'Papa',
+  Q: 'Quebec', R: 'Romeo', S: 'Sierra', T: 'Tango', U: 'Uniform', V: 'Victor', W: 'Whiskey',
+  X: 'X-ray', Y: 'Yankee', Z: 'Zulu',
+};
+const NAMES: Record<string, string> = {
+  A: 'a', B: 'bee', C: 'see', D: 'dee', E: 'e', F: 'ef', G: 'gee', H: 'aitch', I: 'eye', J: 'jay',
+  K: 'kay', L: 'el', M: 'em', N: 'en', O: 'oh', P: 'pee', Q: 'queue', R: 'are', S: 'es', T: 'tee',
+  U: 'you', V: 'vee', W: 'double you', X: 'ex', Y: 'why', Z: 'zee',
+};
+/** A letter other than `ch`, for wrong answers. */
+const otherLetter = (ch: string) => (ch === 'B' ? 'D' : 'B');
+
+function setup(settings?: Partial<EngineSettings>, seed = 1) {
+  const device = createFakeDevice({ seed });
+  const engine = createSessionEngine({ device, settings });
+  return { device, engine };
+}
+
+/** Advance time until a character tone is playing; returns it. */
+async function untilTone(device: FakeDevice): Promise<string> {
+  for (let i = 0; i < 200; i++) {
+    if (device.audio.playing?.kind === 'character') return device.audio.lastCharacter!;
+    if (device.audio.playing) await device.audio.finish();
+    else await device.clock.advance(100);
+  }
+  throw new Error('no character tone started');
+}
+
+/** Wait for the next tone and let it finish; returns the character played. */
+async function nextTrial(device: FakeDevice): Promise<string> {
+  const ch = await untilTone(device);
+  await device.audio.finish();
+  return ch;
+}
+
+/** Run trials (letting each time out) until `target` is played; its tone has just ended. */
+async function trialFor(device: FakeDevice, target: string): Promise<void> {
+  for (let i = 0; i < 300; i++) {
+    if ((await nextTrial(device)) === target) return;
+    await device.clock.advance(3000);
+  }
+  throw new Error(`${target} never played`);
+}
+
+/** Kinds of sound started since index `from`. */
+const soundsSince = (device: FakeDevice, from: number) => device.audio.calls.slice(from);
+
+describe('session engine: core drill loop', () => {
+  it('a correct NATO answer gets the chime and reveals the character', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    const ch = await nextTrial(device);
+    expect(engine.getView()).toMatchObject({ phase: 'listening', answer: null });
+
+    const before = device.audio.calls.length;
+    device.recognizer.emit(0, NATO[ch]);
+    await device.clock.advance(0);
+
+    expect(soundsSince(device, before)).toEqual([{ kind: 'chime' }]);
+    expect(engine.getView()).toMatchObject({ phase: 'feedback', answer: { character: ch, correct: true } });
+  });
+
+  it('play unlocks audio and starts the recognizer straight away, then says "Ready…" before the first tone', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    expect(device.audio.prepareCount).toBe(1);
+    expect(device.recognizer.running).toBe(true);
+    expect(engine.getView()).toMatchObject({ phase: 'ready', timeLimitMs: 3000 });
+    expect(device.audio.calls).toEqual([]);
+
+    await device.clock.advance(1000);
+    expect(device.audio.playing).toMatchObject({ kind: 'character', wpm: 20, hz: 600 });
+    expect(engine.getView()).toMatchObject({ phase: 'playing', answer: null });
+  });
+
+  it('plays at the configured speed and tone, from the enabled groups only', async () => {
+    const { device, engine } = setup({ wpm: 30, toneHz: 750, groups: ['numbers', 'symbols'] });
+    engine.play();
+    for (let i = 0; i < 20; i++) {
+      await untilTone(device);
+      expect(device.audio.playing).toMatchObject({ kind: 'character', wpm: 30, hz: 750 });
+      expect('0123456789.,/?').toContain(device.audio.lastCharacter);
+      await device.audio.finish();
+      await device.clock.advance(3000);
+    }
+  });
+
+  it('accepts the plain letter name', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    const ch = await nextTrial(device);
+    device.recognizer.emit(0, NAMES[ch]);
+    expect(engine.getView().answer).toEqual({ character: ch, correct: true });
+  });
+
+  it('accepts a digit or a symbol returned by the recognizer', async () => {
+    for (const groups of [['numbers'], ['symbols']] as const) {
+      const { device, engine } = setup({ groups: [...groups] });
+      engine.play();
+      const ch = await nextTrial(device);
+      device.recognizer.emit(0, ch);
+      expect(engine.getView().answer).toEqual({ character: ch, correct: true });
+    }
+  });
+
+  it('accepts a built-in alias', async () => {
+    const { device, engine } = setup({ groups: ['numbers'] });
+    engine.play();
+    await trialFor(device, '6');
+    device.recognizer.emit(5, 'sticks');
+    expect(engine.getView().answer).toEqual({ character: '6', correct: true });
+  });
+
+  it('a wrong character ends the trial at once as a miss: buzz, then the NATO answer, no replay', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    await trialFor(device, 'B');
+    const before = device.audio.calls.length;
+    device.recognizer.emit(9, 'um Delta');
+    expect(engine.getView()).toMatchObject({ phase: 'feedback', answer: { character: 'B', correct: false } });
+
+    await device.audio.finish(); // buzz
+    await device.audio.finish(); // speech
+    expect(soundsSince(device, before)).toEqual([{ kind: 'buzz' }, { kind: 'speak', text: 'Bravo' }]);
+
+    // A later correction in the same breath doesn't change anything.
+    device.recognizer.emit(9, 'um Delta Bravo');
+    expect(engine.getView().answer).toEqual({ character: 'B', correct: false });
+  });
+
+  it('speaks NATO numbers and punctuation names after a miss', async () => {
+    for (const [groups, ch, spoken] of [
+      [['numbers'], '9', 'Niner'],
+      [['symbols'], '?', 'Question mark'],
+      [['letters'], 'X', 'X-ray'],
+    ] as const) {
+      const { device, engine } = setup({ groups: [...groups] });
+      engine.play();
+      await trialFor(device, ch);
+      await device.clock.advance(3000);
+      await device.audio.finish();
+      expect(device.audio.playing).toEqual({ kind: 'speak', text: spoken });
+    }
+  });
+
+  it('times out as a miss if nothing is recognized within 3 s of the tone ending', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    const ch = await nextTrial(device);
+    device.recognizer.emit(0, 'banana');
+    await device.clock.advance(2999);
+    expect(engine.getView()).toMatchObject({ phase: 'listening', answer: null });
+
+    await device.clock.advance(1);
+    expect(engine.getView()).toMatchObject({ phase: 'feedback', answer: { character: ch, correct: false } });
+    expect(device.audio.playing).toEqual({ kind: 'buzz' });
+  });
+
+  it('moves on to the next character automatically after feedback', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    const first = await nextTrial(device);
+    device.recognizer.emit(0, NATO[first]);
+    await device.audio.finish(); // chime
+    expect(engine.getView().answer).toEqual({ character: first, correct: true });
+
+    await untilTone(device);
+    expect(engine.getView()).toMatchObject({ phase: 'playing', answer: null });
+    expect(device.audio.calls.filter((c) => c.kind === 'character')).toHaveLength(2);
+  });
+
+  it('ignores a late final result from the previous trial, even if the recognizer rewrote it', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    await nextTrial(device);
+    device.recognizer.emit(0, 'um');
+    await device.clock.advance(3000);
+    await device.audio.finish();
+    await device.audio.finish();
+
+    const second = await nextTrial(device);
+    device.recognizer.emit(0, NATO[otherLetter(second)], { final: true });
+    device.recognizer.emit(0, NATO[second], { final: true });
+    expect(engine.getView()).toMatchObject({ phase: 'listening', answer: null });
+  });
+
+  it('ignores a late final in a new result that only repeats what was heard last trial', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    const first = await nextTrial(device);
+    device.recognizer.emit(0, NATO[first]);
+    await device.audio.finish();
+
+    await nextTrial(device);
+    device.recognizer.emit(1, NATO[first] + '.', { final: true });
+    expect(engine.getView()).toMatchObject({ phase: 'listening', answer: null });
+  });
+
+  it('counts a final result that follows interim results in this trial', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    await nextTrial(device);
+    device.recognizer.emit(0, 'um');
+    await device.clock.advance(3000);
+    await device.audio.finish();
+    await device.audio.finish();
+
+    const second = await nextTrial(device);
+    device.recognizer.emit(0, 'um uh');
+    device.recognizer.emit(0, `um uh ${NATO[second]}`, { final: true });
+    expect(engine.getView().answer).toEqual({ character: second, correct: true });
+  });
+
+  it('counts only the words added to a growing result ("Kilo" → "Kilo Delta")', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    const first = await nextTrial(device);
+    device.recognizer.emit(0, NATO[first]);
+    await device.audio.finish();
+
+    const second = await nextTrial(device);
+    device.recognizer.emit(0, `${NATO[first]} um`);
+    expect(engine.getView()).toMatchObject({ phase: 'listening', answer: null });
+    device.recognizer.emit(0, `${NATO[first]} um ${NATO[second]}`);
+    expect(engine.getView().answer).toEqual({ character: second, correct: true });
+  });
+
+  it('words from before the tone never combine with new ones', async () => {
+    const { device, engine } = setup({ groups: ['symbols'] });
+    engine.play();
+    await trialFor(device, '/');
+    device.recognizer.emit(0, 'question'); // names "?": a miss
+    expect(engine.getView().answer).toEqual({ character: '/', correct: false });
+
+    await device.clock.advance(3000);
+    await trialFor(device, '?');
+    device.recognizer.emit(0, 'question mark'); // only "mark" is new
+    expect(engine.getView()).toMatchObject({ phase: 'listening', answer: null });
+  });
+
+  it('a growing result naming another character after the tone is a miss', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    const first = await nextTrial(device);
+    device.recognizer.emit(0, NATO[first]);
+    await device.audio.finish();
+
+    const second = await nextTrial(device);
+    device.recognizer.emit(0, `${NATO[first]} ${NATO[otherLetter(second)]}`);
+    expect(engine.getView().answer).toEqual({ character: second, correct: false });
+  });
+
+  it('counts a rewritten result as new speech ("How" → "N")', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    await nextTrial(device);
+    device.recognizer.emit(0, 'How');
+    await device.clock.advance(3000);
+    await device.audio.finish();
+    await device.audio.finish();
+
+    const second = await nextTrial(device);
+    device.recognizer.emit(0, NAMES[second].toUpperCase());
+    expect(engine.getView().answer).toEqual({ character: second, correct: true });
+  });
+
+  it('ignores speech heard while the tone plays', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    const ch = await untilTone(device);
+    device.recognizer.emit(0, NATO[ch]);
+    await device.audio.finish();
+    expect(engine.getView()).toMatchObject({ phase: 'listening', answer: null });
+
+    // ... but a fresh result after the tone counts.
+    device.recognizer.emit(1, NATO[ch]);
+    expect(engine.getView().answer).toEqual({ character: ch, correct: true });
+  });
+
+  it('ignores speech heard during the buzz and the spoken answer', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    await trialFor(device, 'B');
+    await device.clock.advance(3000);
+    device.recognizer.emit(3, 'Bravo'); // during the buzz
+    await device.audio.finish();
+    device.recognizer.emit(4, 'Bravo'); // the app's own voice
+    await device.audio.finish();
+    expect(engine.getView().answer).toEqual({ character: 'B', correct: false });
+
+    const next = await nextTrial(device);
+    device.recognizer.emit(4, 'Bravo', { final: true });
+    device.recognizer.emit(3, 'Bravo', { final: true });
+    expect(engine.getView()).toMatchObject({ phase: 'listening', answer: null });
+    device.recognizer.emit(5, NATO[next]);
+    expect(engine.getView().answer).toEqual({ character: next, correct: true });
+  });
+
+  it('notifies subscribers of view changes', async () => {
+    const { device, engine } = setup();
+    const phases: string[] = [];
+    engine.subscribe((v) => phases.push(v.phase));
+    engine.play();
+    const ch = await nextTrial(device);
+    device.recognizer.emit(0, NATO[ch]);
+    expect(phases).toEqual(['ready', 'playing', 'listening', 'feedback']);
+  });
+
+  it('stop ends the session: recognizer off, no more sounds', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    await untilTone(device);
+    engine.stop();
+    expect(engine.getView()).toMatchObject({ phase: 'idle', answer: null });
+    expect(device.recognizer.running).toBe(false);
+
+    const count = device.audio.calls.length;
+    await device.audio.finish();
+    await device.clock.advance(10_000);
+    expect(device.audio.calls).toHaveLength(count);
+  });
+});
