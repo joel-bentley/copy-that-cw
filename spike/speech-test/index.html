@@ -141,6 +141,15 @@ function matchTranscript(raw) {
   }
   return null;
 }
+// Does `raw` (its last 1-2 words, or the whole thing) name `target`? Ambiguous words ("oh") count for either.
+function accepts(raw, target) {
+  if (raw.trim() === target) return true;
+  const forms = new Set([...NATO[target], ...PLAIN[target]].map(normalize));
+  const n = normalize(raw);
+  if (forms.has(n)) return true;
+  const words = n.split(' ');
+  return [1, 2].some(k => words.length >= k && forms.has(words.slice(-k).join(' ')));
+}
 const ALL_PHRASES = [...new Set([...Object.values(NATO).flat(), ...Object.values(PLAIN).flat()])]
   .filter(p => /[a-z]/.test(p));
 
@@ -246,7 +255,9 @@ function startRecognizer() {
 function newText(item, snapshot) {
   const now = item.alts[0].t.trim().split(/\s+/).filter(Boolean);
   const before = snapshot.has(item.idx) ? snapshot.get(item.idx).trim().split(/\s+/).filter(Boolean) : [];
-  return now.slice(before.length).join(' ');
+  const isPrefix = before.length <= now.length &&
+    before.every((w, k) => normalize(w) === normalize(now[k]));
+  return (isPrefix ? now.slice(before.length) : now).join(' ');
 }
 
 // ---------- Voice onset (mic level) ----------
@@ -281,6 +292,7 @@ function watchOnset(from) {
   const threshold = Math.max(mic.floor * 4, 0.01);
   const res = { onset: null, peak: 0, threshold };
   const id = setInterval(() => {
+    if (performance.now() < from + 120) return;
     const lvl = micLevel();
     res.peak = Math.max(res.peak, lvl);
     if (res.onset === null && lvl > threshold) res.onset = performance.now();
@@ -328,9 +340,10 @@ function renderSummary() {
         const ok = ts.filter(t => t.matched === t.target);
         const lat = ok.map(t => t.latency);
         const ons = ts.map(t => t.onset).filter(x => x !== null && x !== undefined);
+        const lag = ok.filter(t => t.onset != null).map(t => t.latency - t.onset);
         lines.push(`[${r.condition}] ${mode.padEnd(5)} ${ok.length}/${ts.length} = ${pct(ok.length, ts.length)}  ` +
           `recog latency median ${median(lat)} ms, p90 ${p90(lat)} ms` +
-          (r.onset ? `  | voice onset median ${median(ons)} ms (${ons.length}/${ts.length} detected)` : ''));
+          (r.onset ? `  | voice onset median ${median(ons)} ms (${ons.length}/${ts.length} detected), recogniser lag median ${median(lag)} ms` : ''));
       }
       const misses = r.trials.filter(t => t.matched !== t.target)
         .map(t => `${t.target}/${t.mode}→${t.matched ?? '∅'}("${t.heard}")`);
@@ -433,14 +446,15 @@ $('btnRecog').onclick = async () => {
     const interimIdx = new Set();
     resultHandler = item => {
       if (gate) return;
-      const fresh = newText(item, snapshot);
+      const stale = item.final && snapshot.has(item.idx) && !interimIdx.has(item.idx);
+      const fresh = stale ? '' : newText(item, snapshot);
       raw.push({ dt: Math.round(item.at - end), idx: item.idx, final: item.final, t: item.alts[0].t, fresh });
       if (!item.final) interimIdx.add(item.idx);
       if (!fresh) return;
       // A final for an index we saw no interim for, repeating last trial's words, is a late leftover.
       if (item.final && !interimIdx.has(item.idx) && normalize(fresh) === normalize(prevHeard)) return;
       lastHeard = fresh;
-      const m = matchTranscript(fresh);
+      const m = accepts(fresh, ch) ? ch : matchTranscript(fresh);
       if (!first && m) first = { ...item, match: m, fresh };
     };
     const played = await playChar(ch, wpm, hz);
