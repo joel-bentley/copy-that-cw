@@ -1,0 +1,75 @@
+// The characters and the words that name them. Pure: no browser or React imports.
+
+export type Group = 'letters' | 'numbers' | 'symbols';
+
+export const GROUPS: Readonly<Record<Group, readonly string[]>> = {
+  letters: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split(''),
+  numbers: '0123456789'.split(''),
+  symbols: ['.', ',', '/', '?'],
+};
+
+/** Character → alias words that count as that character. */
+export type AliasList = Readonly<Record<string, readonly string[]>>;
+
+/** NATO words (letters), NATO pronunciations (numbers) and punctuation names. */
+const NATO: Readonly<Record<string, readonly string[]>> = {
+  A: ['alfa', 'alpha'], B: ['bravo'], C: ['charlie'], D: ['delta'], E: ['echo'], F: ['foxtrot', 'fox trot'],
+  G: ['golf'], H: ['hotel'], I: ['india'], J: ['juliet', 'juliett'], K: ['kilo'], L: ['lima'], M: ['mike'],
+  N: ['november'], O: ['oscar'], P: ['papa'], Q: ['quebec'], R: ['romeo'], S: ['sierra'], T: ['tango'],
+  U: ['uniform'], V: ['victor'], W: ['whiskey', 'whisky'], X: ['x-ray', 'xray', 'x ray'], Y: ['yankee'],
+  Z: ['zulu'],
+  '0': ['zero'], '1': ['wun'], '2': ['too'], '3': ['tree'], '4': ['fower'],
+  '5': ['fife'], '6': ['six'], '7': ['seven'], '8': ['ait'], '9': ['niner'],
+  '.': ['period', 'stop', 'full stop'], ',': ['comma'], '/': ['slash', 'stroke'],
+  '?': ['question mark', 'question', 'query'],
+};
+
+/** Letter names with the homophones recognizers return, ordinary number words, and the raw characters. */
+const PLAIN: Readonly<Record<string, readonly string[]>> = {
+  A: ['a', 'ay', 'eh'], B: ['b', 'bee', 'be'], C: ['c', 'see', 'sea'], D: ['d', 'dee'], E: ['e'],
+  F: ['f', 'ef', 'eff'], G: ['g', 'gee'], H: ['h', 'aitch', 'age'], I: ['i', 'eye', 'aye'], J: ['j', 'jay'],
+  K: ['k', 'kay', 'okay'], L: ['l', 'el', 'elle'], M: ['m', 'em'], N: ['n', 'en'], O: ['o', 'oh'],
+  P: ['p', 'pee', 'pea'], Q: ['q', 'queue', 'cue'], R: ['r', 'are', 'our'], S: ['s', 'es', 'ess'],
+  T: ['t', 'tee', 'tea'], U: ['u', 'you'], V: ['v', 'vee'], W: ['w', 'double u', 'double you'], X: ['x', 'ex'],
+  Y: ['y', 'why'], Z: ['z', 'zee', 'zed'],
+  '0': ['0', 'oh'], '1': ['1', 'one', 'won'], '2': ['2', 'two', 'to'], '3': ['3', 'three'],
+  '4': ['4', 'four', 'for'], '5': ['5', 'five'], '6': ['6'], '7': ['7'], '8': ['8', 'eight', 'ate'],
+  '9': ['9', 'nine'],
+  '.': ['.', 'dot'], ',': [','], '/': ['/'], '?': ['?'],
+};
+
+/** Mishearings found in the Step 0 iPhone runs. None is another character's answer. */
+export const BUILTIN_ALIASES: AliasList = {
+  '6': ['sticks'],
+  '5': ['fist', 'feist', 'ice'],
+  '/': ['flash', 'lash'],
+  '7': ['stephen', 'steuben'],
+  T: ['tengo'],
+  '9': ['diner'],
+  D: ['deal'],
+  '4': ['or'],
+};
+
+/** Every built-in way of saying a character (not including aliases). */
+export function answerForms(ch: string): readonly string[] {
+  return [...(NATO[ch] ?? []), ...(PLAIN[ch] ?? [])];
+}
+
+/** All characters, in table order. */
+export const ALL_CHARACTERS: readonly string[] = [...GROUPS.letters, ...GROUPS.numbers, ...GROUPS.symbols];
+
+const SPOKEN: Readonly<Record<string, string>> = {
+  // NATO pronunciation for numbers, except "eight": speech synthesis mangles "ait".
+  '0': 'Zero', '1': 'Wun', '2': 'Too', '3': 'Tree', '4': 'Fower',
+  '5': 'Fife', '6': 'Six', '7': 'Seven', '8': 'Eight', '9': 'Niner',
+  '.': 'Period', ',': 'Comma', '/': 'Slash', '?': 'Question mark',
+};
+
+/** What the app says after a miss: NATO for letters and numbers, names for punctuation. */
+export function spokenAnswer(ch: string): string {
+  const spoken = SPOKEN[ch];
+  if (spoken) return spoken;
+  const nato = NATO[ch]?.[0];
+  if (!nato) throw new Error(`Unknown character ${JSON.stringify(ch)}`);
+  return nato[0].toUpperCase() + nato.slice(1);
+}
