@@ -63,7 +63,9 @@ A–Z, 0–9, `.` `,` `/` `?` (41 in total), in three groups that can be switche
 - The recognizer also returns symbols and digits directly ("?", "/", "9"). Those are accepted.
 - **Mishearing aliases:** common misrecognitions are accepted for a character, but only if they are not another character's answer.
   - The built-in list, from the Step 0 tests: sticks → 6 · fist / feist / ice → 5 · flash / lash → / · stephen / steuben → 7 · tengo → T · diner → 9 · deal → D · or → 4.
-  - The alias list is **visible on the Settings screen**. It grows from the "I was right" log.
+  - The alias list is **visible on the Settings screen**, grouped by character. Any alias, built-in or added, can be removed.
+  - It grows from the "I was right" log. A heard word that has been corrected to the same character **at least twice** shows up as a suggestion, for example *"deal" → D, corrected 3 times [Add]*. Nothing is added automatically. A word that is already another character's answer is never suggested.
+  - Heard words appear only in Settings, never on the drill screen.
   - Confusions between two characters, such as V heard as "Z", stay misses.
 
 ## Adaptive time limit
@@ -98,7 +100,7 @@ A–Z, 0–9, `.` `,` `/` `?` (41 in total), in three groups that can be switche
   - Tone: 400–1000 Hz, default 600
   - Session length: 1–30 min, default 5
   - Letters / Numbers / Symbols switches: default Letters only, and at least one must stay on
-  - Accepted mishearings (aliases), listed by character
+  - Accepted mishearings (aliases), listed by character, each removable, plus suggestions from "I was right" to add
   - Reset progress, with a confirmation step
 
 ## Morse timing
