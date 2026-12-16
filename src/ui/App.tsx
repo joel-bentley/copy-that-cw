@@ -1,9 +1,24 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { onAppBackgrounded } from '../browser/lifecycle';
 import type { Device } from '../core/device';
-import { createSessionEngine, type SessionEngine, type Summary, type ViewState } from '../core/engine';
+import { createSessionEngine, type Problem, type SessionEngine, type Summary, type ViewState } from '../core/engine';
 
 const seconds = (ms: number) => (ms / 1000).toFixed(1) + ' s';
+
+const PROBLEM_MESSAGES: Record<Problem, string> = {
+  'recognizer-stopped': 'Speech recognition stopped – check connection, then press Play',
+  'speech-unavailable':
+    'Speech recognition isn’t available. On iPhone, turn on Dictation in iOS Settings (General › Keyboard), then press Play.',
+  'mic-denied': 'Microphone access needed. Allow the microphone for this site in your settings, then press Play.',
+};
+
+function ProblemMessage({ problem }: { problem: Problem | null }) {
+  return problem ? (
+    <p className="problem" role="alert">
+      {PROBLEM_MESSAGES[problem]}
+    </p>
+  ) : null;
+}
 
 export function App({ device }: { device: Device }) {
   const [engine] = useState<SessionEngine>(() => createSessionEngine({ device }));
@@ -14,6 +29,7 @@ export function App({ device }: { device: Device }) {
     return (
       <main className="home">
         <h1>Copy That</h1>
+        <ProblemMessage problem={view.problem} />
         <button className="play" onClick={() => engine.play()}>
           Play
         </button>
@@ -48,6 +64,7 @@ function Session({ view, engine }: { view: ViewState; engine: SessionEngine }) {
   return (
     <main className="session">
       <p className="limit">Time limit {seconds(view.timeLimitMs)}</p>
+      <ProblemMessage problem={view.problem} />
       <div className="stage">
         {answer ? (
           <span className={answer.correct ? 'answer correct' : 'answer miss'}>{answer.character}</span>

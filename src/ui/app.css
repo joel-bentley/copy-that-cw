@@ -93,3 +93,12 @@ body {
   margin: 0;
   font-variant-numeric: tabular-nums;
 }
+.problem {
+  max-width: 24rem;
+  margin: 0 1rem;
+  padding: 0.75rem 1rem;
+  border-radius: 0.5rem;
+  background: #fef3c7;
+  color: #78350f;
+  text-align: center;
+}
