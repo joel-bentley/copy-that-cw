@@ -51,6 +51,16 @@ async function trialFor(device: FakeDevice, target: string): Promise<void> {
   throw new Error(`${target} never played`);
 }
 
+/** Let the session run (every trial times out) until the summary shows. */
+async function untilSummary(device: FakeDevice, engine: { getView(): { phase: string } }): Promise<void> {
+  for (let i = 0; i < 100_000; i++) {
+    if (engine.getView().phase === 'summary') return;
+    if (device.audio.playing) await device.audio.finish();
+    else await device.clock.advance(100);
+  }
+  throw new Error('the session never ended');
+}
+
 /** Kinds of sound started since index `from`. */
 const soundsSince = (device: FakeDevice, from: number) => device.audio.calls.slice(from);
 
@@ -315,17 +325,190 @@ describe('session engine: core drill loop', () => {
     expect(phases).toEqual(['ready', 'playing', 'listening', 'feedback']);
   });
 
-  it('stop ends the session: recognizer off, no more sounds', async () => {
+  it('stop ends the session: summary shown, recognizer off, no more sounds', async () => {
     const { device, engine } = setup();
     engine.play();
     await untilTone(device);
     engine.stop();
-    expect(engine.getView()).toMatchObject({ phase: 'idle', answer: null });
+    expect(engine.getView()).toMatchObject({ phase: 'summary', answer: null });
     expect(device.recognizer.running).toBe(false);
 
     const count = device.audio.calls.length;
-    await device.audio.finish();
     await device.clock.advance(10_000);
     expect(device.audio.calls).toHaveLength(count);
+  });
+});
+
+describe('session engine: session controls', () => {
+  it('pausing mid-trial stops the sound, the recognizer and the mic, and nothing more plays', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    await untilTone(device);
+    expect(device.mic.running).toBe(true);
+
+    engine.pause();
+    expect(engine.getView()).toMatchObject({ phase: 'paused', answer: null });
+    expect(device.audio.playing).toBeNull();
+    expect(device.recognizer.running).toBe(false);
+    expect(device.mic.running).toBe(false);
+
+    const count = device.audio.calls.length;
+    await device.clock.advance(60_000);
+    expect(device.audio.calls).toHaveLength(count);
+  });
+
+  it('the dropped character is not scored, and play after a pause resumes with "Ready…" then a new character', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    const first = await nextTrial(device);
+    device.recognizer.emit(0, NATO[first]); // scored: 1/1
+    await untilTone(device); // the second character is playing
+    engine.pause();
+
+    engine.play();
+    expect(device.audio.prepareCount).toBe(2);
+    expect(device.recognizer.running).toBe(true);
+    expect(device.mic.running).toBe(true);
+    expect(engine.getView()).toMatchObject({ phase: 'ready', answer: null });
+    const before = device.audio.calls.length;
+    await device.clock.advance(999);
+    expect(device.audio.calls).toHaveLength(before);
+    await device.clock.advance(1);
+    expect(engine.getView().phase).toBe('playing');
+    expect(device.audio.playing?.kind).toBe('character');
+
+    engine.stop();
+    expect(engine.getView().summary).toMatchObject({ correct: 1, total: 1 });
+  });
+
+  it('speech heard while paused counts for nothing', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    const ch = await nextTrial(device);
+    engine.pause();
+    device.recognizer.emit(0, NATO[ch]);
+    expect(engine.getView()).toMatchObject({ phase: 'paused', answer: null });
+    expect(device.audio.calls.filter((c) => c.kind !== 'character')).toEqual([]);
+  });
+
+  it('the app going to the background pauses a running session', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    await nextTrial(device);
+    engine.appBackgrounded();
+    expect(engine.getView().phase).toBe('paused');
+    expect(device.recognizer.running).toBe(false);
+    expect(device.mic.running).toBe(false);
+    expect(device.wakeLock.held).toBe(false);
+  });
+
+  it('going to the background on Home or the summary changes nothing', () => {
+    const { engine } = setup();
+    engine.appBackgrounded();
+    expect(engine.getView().phase).toBe('idle');
+  });
+
+  it('holds the wake lock while running, and releases it on pause, stop and end', async () => {
+    const { device, engine } = setup({ sessionLengthMs: 60_000 });
+    engine.play();
+    await device.clock.advance(0);
+    expect(device.wakeLock.held).toBe(true);
+    engine.pause();
+    await device.clock.advance(0);
+    expect(device.wakeLock.held).toBe(false);
+    engine.play();
+    await device.clock.advance(0);
+    expect(device.wakeLock.held).toBe(true);
+    engine.stop();
+    await device.clock.advance(0);
+    expect(device.wakeLock.held).toBe(false);
+
+    engine.closeSummary();
+    engine.play();
+    await untilSummary(device, engine);
+    expect(device.wakeLock.held).toBe(false);
+  });
+
+  it('ends after the session length, finishing the current character first', async () => {
+    const { device, engine } = setup({ sessionLengthMs: 60_000 });
+    engine.play();
+    // Answer each character at once until a trial is in progress when the clock passes 60 s.
+    let index = 0;
+    let ch = await nextTrial(device);
+    while (device.clock.now() < 60_000) {
+      device.recognizer.emit(index++, NATO[ch]);
+      await device.audio.finish(); // the chime
+      ch = await nextTrial(device);
+    }
+    expect(engine.getView().phase).toBe('listening');
+    device.recognizer.emit(index, NATO[ch]);
+    expect(engine.getView()).toMatchObject({ phase: 'feedback', answer: { character: ch, correct: true } });
+    await device.audio.finish(); // the chime
+    expect(engine.getView().phase).toBe('summary');
+    expect(device.recognizer.running).toBe(false);
+    expect(device.mic.running).toBe(false);
+
+    const count = device.audio.calls.length;
+    await device.clock.advance(10_000);
+    expect(device.audio.calls).toHaveLength(count);
+  });
+
+  it('the session clock does not count while paused', async () => {
+    const { device, engine } = setup({ sessionLengthMs: 10_000 });
+    engine.play();
+    await device.clock.advance(5000); // into the first trial
+    engine.pause();
+    await device.clock.advance(10 * 60_000); // a long break
+    engine.play();
+    // About 5 s of session time is left: the next character after resume is not the last.
+    await nextTrial(device);
+    await device.clock.advance(3000);
+    expect(engine.getView().phase).toBe('feedback');
+    await device.audio.finish(); // buzz
+    await device.audio.finish(); // spoken answer
+    expect(engine.getView().phase).not.toBe('summary');
+
+    // Keep going until it ends: total session time is about 10 s, not counting the break.
+    const resumedAt = device.clock.now();
+    await untilSummary(device, engine);
+    expect(device.clock.now() - resumedAt).toBeLessThan(10_000);
+  });
+
+  it('the summary counts scored characters and shows the time limit at the start and end', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    const a = await nextTrial(device);
+    device.recognizer.emit(0, NATO[a]); // correct
+    const b = await nextTrial(device);
+    device.recognizer.emit(1, NATO[otherLetter(b)]); // wrong
+    await nextTrial(device);
+    await device.clock.advance(3000); // timed out
+    await untilTone(device);
+    engine.stop(); // the character in progress is dropped
+
+    expect(engine.getView()).toMatchObject({
+      phase: 'summary',
+      summary: { correct: 1, total: 3, startTimeLimitMs: 3000, endTimeLimitMs: 3000, weakest: [] },
+    });
+  });
+
+  it('stop while paused shows the summary; the summary returns to Home, and Play starts afresh', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    const a = await nextTrial(device);
+    device.recognizer.emit(0, NATO[a]);
+    engine.pause();
+    engine.stop();
+    expect(engine.getView()).toMatchObject({ phase: 'summary', summary: { correct: 1, total: 1 } });
+
+    engine.play(); // ignored on the summary
+    expect(engine.getView().phase).toBe('summary');
+    engine.closeSummary();
+    expect(engine.getView()).toMatchObject({ phase: 'idle', summary: null });
+
+    engine.play();
+    await nextTrial(device);
+    engine.stop();
+    expect(engine.getView().summary).toMatchObject({ correct: 0, total: 0 });
   });
 });

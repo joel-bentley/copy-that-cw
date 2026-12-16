@@ -10,6 +10,8 @@ type AudioSessionNavigator = Navigator & { audioSession?: { type: string } };
 type WebkitWindow = Window & { webkitAudioContext?: typeof AudioContext };
 
 let ctx: AudioContext | null = null;
+/** Oscillators started and not yet ended, so stop() can silence them. */
+const active = new Set<OscillatorNode>();
 
 /**
  * The shared AudioContext. On iOS, `audioSession.type` must be 'play-and-record'
@@ -56,8 +58,10 @@ function playTones(tones: { startS: number; durationS: number; hz: number }[], t
   }
   osc.start(t0);
   osc.stop(end + 0.02);
+  active.add(osc);
   return new Promise<void>((resolve) => {
     osc.onended = () => {
+      active.delete(osc);
       osc.disconnect();
       gain.disconnect();
       resolve();
@@ -99,6 +103,17 @@ export function createBrowserAudio(): Audio {
         u.onerror = () => resolve();
         speechSynthesis.speak(u);
       });
+    },
+    stop() {
+      // Stopping fires each oscillator's 'ended'; cancelling fires the utterance's end/error.
+      for (const osc of [...active]) {
+        try {
+          osc.stop();
+        } catch {
+          // not started yet or already stopped
+        }
+      }
+      if ('speechSynthesis' in window) speechSynthesis.cancel();
     },
   };
 }

@@ -1,12 +1,14 @@
-import { useState, useSyncExternalStore } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
+import { onAppBackgrounded } from '../browser/lifecycle';
 import type { Device } from '../core/device';
-import { createSessionEngine, type SessionEngine, type ViewState } from '../core/engine';
+import { createSessionEngine, type SessionEngine, type Summary, type ViewState } from '../core/engine';
 
 const seconds = (ms: number) => (ms / 1000).toFixed(1) + ' s';
 
 export function App({ device }: { device: Device }) {
   const [engine] = useState<SessionEngine>(() => createSessionEngine({ device }));
   const view = useSyncExternalStore(engine.subscribe, engine.getView);
+  useEffect(() => onAppBackgrounded(() => engine.appBackgrounded()), [engine]);
 
   if (view.phase === 'idle') {
     return (
@@ -19,6 +21,9 @@ export function App({ device }: { device: Device }) {
       </main>
     );
   }
+  if (view.phase === 'summary' && view.summary) {
+    return <SummaryScreen summary={view.summary} onDone={() => engine.closeSummary()} />;
+  }
   return <Session view={view} engine={engine} />;
 }
 
@@ -30,6 +35,8 @@ function status(view: ViewState): string {
       return 'Listen';
     case 'listening':
       return 'Say it';
+    case 'paused':
+      return 'Paused';
     default:
       return '';
   }
@@ -37,6 +44,7 @@ function status(view: ViewState): string {
 
 function Session({ view, engine }: { view: ViewState; engine: SessionEngine }) {
   const { answer } = view;
+  const paused = view.phase === 'paused';
   return (
     <main className="session">
       <p className="limit">Time limit {seconds(view.timeLimitMs)}</p>
@@ -47,8 +55,38 @@ function Session({ view, engine }: { view: ViewState; engine: SessionEngine }) {
           <span className="status">{status(view)}</span>
         )}
       </div>
-      <button className="stop" onClick={() => engine.stop()}>
-        Stop
+      <div className="controls">
+        {paused ? (
+          <button className="play" onClick={() => engine.play()}>
+            Play
+          </button>
+        ) : (
+          <button className="pause" onClick={() => engine.pause()}>
+            Pause
+          </button>
+        )}
+        <button className="stop" onClick={() => engine.stop()}>
+          Stop
+        </button>
+      </div>
+    </main>
+  );
+}
+
+function SummaryScreen({ summary, onDone }: { summary: Summary; onDone: () => void }) {
+  return (
+    <main className="summary">
+      <h1>Session done</h1>
+      <p className="score">
+        {summary.correct} / {summary.total} correct
+      </p>
+      <p className="limit">
+        Time limit {seconds(summary.startTimeLimitMs)} → {seconds(summary.endTimeLimitMs)}
+      </p>
+      {/* Weakest characters: filled in by ticket 07. */}
+      {summary.weakest.length > 0 && <p className="weakest">Weakest: {summary.weakest.join(' ')}</p>}
+      <button className="play" onClick={onDone}>
+        Done
       </button>
     </main>
   );

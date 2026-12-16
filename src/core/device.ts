@@ -20,6 +20,8 @@ export interface Audio {
   playBuzz(): Promise<void>;
   /** Speak text aloud (en-US). Resolves when speech ends. */
   speak(text: string): Promise<void>;
+  /** Silence everything now (tones and speech). Pending play/speak promises resolve. */
+  stop(): void;
 }
 
 export interface RecognitionResult {
