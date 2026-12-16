@@ -3,6 +3,8 @@
 import type { Device, MicError, RecognitionResult, RecognizerError, TimerId, Unsubscribe } from './device';
 import { BUILTIN_ALIASES, GROUPS, spokenAnswer, type AliasList, type Group } from './forms';
 import { matchAnswer } from './matcher';
+import { loadSavedState, updateSavedState } from './savedState';
+import { nextTimeLimit } from './timeLimit';
 import { TranscriptTracker } from './transcript';
 
 export interface EngineSettings {
@@ -22,8 +24,6 @@ export const DEFAULT_SETTINGS: EngineSettings = {
 
 /** "Ready…" pause before the first character and after each resume. */
 export const READY_MS = 1000;
-/** Fixed for now; ticket 04 makes it adaptive. The voice onset (or, without one, the word) must come this soon after the tone ends. */
-export const TIME_LIMIT_MS = 3000;
 /** After a voice onset within the limit, how long the recognizer has to report a word naming a character. */
 export const GRACE_MS = 2500;
 /** The recognizer ending this many times in a row (no result in between) pauses the session. */
@@ -107,7 +107,13 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
   const listeners = new Set<(view: ViewState) => void>();
   const tracker = new TranscriptTracker();
 
-  let view: ViewState = { phase: 'idle', problem: null, timeLimitMs: TIME_LIMIT_MS, answer: null, summary: null };
+  let view: ViewState = {
+    phase: 'idle',
+    problem: null,
+    timeLimitMs: loadSavedState(device.storage).timeLimitMs,
+    answer: null,
+    summary: null,
+  };
   // Bumped whenever the session stops running (pause, stop, end), so callbacks from
   // before that (sounds, timers) do nothing.
   let session = 0;
@@ -116,7 +122,7 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
   let runningSinceMs: number | null = null;
   let correctCount = 0;
   let totalCount = 0;
-  let startTimeLimitMs = TIME_LIMIT_MS;
+  let startTimeLimitMs = view.timeLimitMs;
   let timer: TimerId | null = null;
   let target: string | null = null; // the character being listened for
   let toneEndMs = 0;
@@ -159,7 +165,8 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
     mic.watchFrom(toneEndMs);
     tracker.openTrial();
     setView({ phase: 'listening' });
-    schedule(TIME_LIMIT_MS, () => void finishTrial(false));
+    // The voice onset (or, without one, the word) must come within the limit.
+    schedule(view.timeLimitMs, () => void finishTrial(false));
   }
 
   async function finishTrial(correct: boolean) {
@@ -171,7 +178,9 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
     totalCount++;
     if (correct) correctCount++;
     const responseMs = correct ? (onsetMs ?? clock.now()) - toneEndMs : null;
-    setView({ phase: 'feedback', answer: { character: ch, correct, responseMs } });
+    const timeLimitMs = nextTimeLimit(view.timeLimitMs, correct);
+    updateSavedState(device.storage, (state) => ({ ...state, timeLimitMs }));
+    setView({ phase: 'feedback', answer: { character: ch, correct, responseMs }, timeLimitMs });
     if (correct) {
       await audio.playChime();
     } else {
@@ -254,7 +263,7 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
 
   function onVoiceOnset(atMs: number) {
     if (target === null || onsetMs !== null) return;
-    if (atMs - toneEndMs > TIME_LIMIT_MS) return;
+    if (atMs - toneEndMs > view.timeLimitMs) return;
     onsetMs = atMs;
     cancelTimer();
     schedule(Math.max(0, atMs + GRACE_MS - clock.now()), () => void finishTrial(false));

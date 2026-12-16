@@ -153,10 +153,11 @@ describe('session engine: core drill loop', () => {
       [['symbols'], '?', 'Question mark'],
       [['letters'], 'X', 'X-ray'],
     ] as const) {
-      const { device, engine } = setup({ groups: [...groups] });
+      // Missed trials grow the limit, so allow a long session for the character to come up.
+      const { device, engine } = setup({ groups: [...groups], sessionLengthMs: 60 * 60_000 });
       engine.play();
       await trialFor(device, ch);
-      await device.clock.advance(3000);
+      await device.clock.advance(engine.getView().timeLimitMs);
       await device.audio.finish();
       expect(device.audio.playing).toEqual({ kind: 'speak', text: spoken });
     }
@@ -300,7 +301,7 @@ describe('session engine: core drill loop', () => {
     const { device, engine } = setup();
     engine.play();
     await trialFor(device, 'B');
-    await device.clock.advance(3000);
+    await device.clock.advance(engine.getView().timeLimitMs);
     device.recognizer.emit(3, 'Bravo'); // during the buzz
     await device.audio.finish();
     device.recognizer.emit(4, 'Bravo'); // the app's own voice
@@ -482,13 +483,14 @@ describe('session engine: session controls', () => {
     const b = await nextTrial(device);
     device.recognizer.emit(1, NATO[otherLetter(b)]); // wrong
     await nextTrial(device);
-    await device.clock.advance(3000); // timed out
+    await device.clock.advance(engine.getView().timeLimitMs); // timed out
     await untilTone(device);
     engine.stop(); // the character in progress is dropped
 
     expect(engine.getView()).toMatchObject({
       phase: 'summary',
-      summary: { correct: 1, total: 3, startTimeLimitMs: 3000, endTimeLimitMs: 3000, weakest: [] },
+      // 3.0 s × 0.97 × 1.15 × 1.15
+      summary: { correct: 1, total: 3, startTimeLimitMs: 3000, endTimeLimitMs: expect.closeTo(3848.475), weakest: [] },
     });
   });
 
@@ -728,3 +730,126 @@ describe('session engine: setup errors', () => {
     expect(device.audio.calls).toEqual([]);
   });
 });
+describe('session engine: adaptive time limit', () => {
+  it('shrinks the limit after a correct answer and grows it after a miss', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    const first = await nextTrial(device);
+    device.recognizer.emit(0, NATO[first]);
+    expect(engine.getView().timeLimitMs).toBeCloseTo(2910); // 3.0 s × 0.97
+
+    await device.audio.finish(); // chime
+    const second = await nextTrial(device);
+    device.recognizer.emit(1, NATO[otherLetter(second)]);
+    expect(engine.getView().timeLimitMs).toBeCloseTo(3346.5); // 2.91 s × 1.15
+  });
+
+  it('gives the next trial the new limit, measured to voice onset', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    await nextTrial(device);
+    await device.clock.advance(3000); // miss: the limit grows to 3.45 s
+    expect(engine.getView().timeLimitMs).toBeCloseTo(3450);
+
+    const ch = await nextTrial(device);
+    await device.clock.advance(3400);
+    device.mic.emitOnset(); // past the old 3 s limit, within the new one
+    await device.clock.advance(1000);
+    device.recognizer.emit(1, NATO[ch]);
+    expect(engine.getView().answer).toMatchObject({ character: ch, correct: true, responseMs: 3400 });
+  });
+
+  it('keeps the limit between 0.5 s and 6 s', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    for (let i = 0; i < 15; i++) {
+      await nextTrial(device);
+      await device.clock.advance(engine.getView().timeLimitMs); // miss
+    }
+    expect(engine.getView().timeLimitMs).toBe(6000);
+
+    for (let i = 0; i < 100; i++) {
+      const ch = await nextTrial(device);
+      device.recognizer.emit(100 + i, NATO[ch]);
+    }
+    expect(engine.getView().timeLimitMs).toBe(500);
+  });
+});
+
+describe('session engine: saved state', () => {
+  it('the time limit survives a new engine instance created from the saved state', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    await nextTrial(device);
+    await device.clock.advance(3000); // miss: 3.45 s
+    const limit = engine.getView().timeLimitMs;
+    expect(limit).toBeCloseTo(3450);
+
+    const reloaded = createSessionEngine({ device: createFakeDevice({ saved: device.storage.doc }) });
+    expect(reloaded.getView()).toMatchObject({ phase: 'idle', timeLimitMs: limit });
+  });
+
+  it('saves one document with a schema version after each trial', async () => {
+    const { device, engine } = setup();
+    expect(device.storage.doc).toBeNull();
+    engine.play();
+    const ch = await nextTrial(device);
+    device.recognizer.emit(0, NATO[ch]);
+    expect(device.storage.doc).toMatchObject({ version: 1, timeLimitMs: engine.getView().timeLimitMs });
+  });
+
+  it('keeps the rest of the saved document when it saves the limit', async () => {
+    const saved = {
+      version: 1,
+      settings: { wpm: 25, toneHz: 700, sessionMinutes: 10, groups: ['letters', 'numbers'] },
+      timeLimitMs: 2000,
+      stats: { K: { recent: [{ correct: true, responseMs: 800 }] } },
+      iWasRightLog: [{ heard: 'sticks', character: '6', atMs: 1234 }],
+      aliases: { added: { '6': ['sicks'] }, removed: { '5': ['ice'] } },
+    };
+    const device = createFakeDevice({ saved });
+    const engine = createSessionEngine({ device });
+    expect(engine.getView().timeLimitMs).toBe(2000);
+    engine.play();
+    await nextTrial(device);
+    await device.clock.advance(2000); // miss: 2.3 s
+    expect(device.storage.doc).toEqual({ ...saved, timeLimitMs: 2300 });
+  });
+
+  it.each([
+    ['nothing saved', null],
+    ['not an object', 'garbage'],
+    ['an unknown schema version', { version: 99, timeLimitMs: 1000 }],
+    ['a limit of the wrong type', { version: 1, timeLimitMs: 'fast' }],
+  ])('starts at 3.0 s when the saved document has %s', (_, saved) => {
+    const engine = createSessionEngine({ device: createFakeDevice({ saved }) });
+    expect(engine.getView().timeLimitMs).toBe(3000);
+  });
+
+  it('starts at 3.0 s when storage cannot be read, and keeps drilling if it cannot be written', async () => {
+    const device = createFakeDevice();
+    const broken = {
+      ...device,
+      storage: {
+        load: () => {
+          throw new Error('unreadable');
+        },
+        save: () => {
+          throw new Error('quota exceeded');
+        },
+      },
+    };
+    const engine = createSessionEngine({ device: broken });
+    expect(engine.getView().timeLimitMs).toBe(3000);
+    engine.play();
+    const ch = await nextTrial(device);
+    device.recognizer.emit(0, NATO[ch]);
+    expect(engine.getView()).toMatchObject({ phase: 'feedback', timeLimitMs: 2910 });
+  });
+
+  it('clamps a saved limit that is out of bounds', () => {
+    const engine = createSessionEngine({ device: createFakeDevice({ saved: { version: 1, timeLimitMs: 60000 } }) });
+    expect(engine.getView().timeLimitMs).toBe(6000);
+  });
+});
+
