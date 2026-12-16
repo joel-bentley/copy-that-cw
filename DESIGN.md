@@ -3,13 +3,24 @@
 A personal app for learning to copy Morse code in your head. It plays one character, you say what it was, and it tells you whether you were right. Built for a small number of users (the author and a few friends). Keeping it simple is a requirement: few settings and no accounts.
 
 ## Platform & stack
-- **Installable web app (PWA)**, mainly for **Chrome on an Android tablet**. iPhone Safari may work, but that is not guaranteed.
-- React + Vite + TypeScript, hosted on **GitHub Pages** from a public repo and deployed automatically on push by a GitHub Action. HTTPS is required for microphone access.
-- A service worker caches the app's files so it loads instantly. Speech recognition uses on-device recognition (`processLocally`) when Chrome offers it, and Google's online recognizer otherwise.
+- **Installable web app (PWA)**, mainly for **iPhone Safari (iOS 26) with Bluetooth AirPods**. Chrome on an Android tablet is a secondary target.
+- React + Vite + TypeScript, hosted on **GitHub Pages** from a public repo (https://joel-bentley.github.io/copy-that-cw/) and deployed automatically on push by a GitHub Action. HTTPS is required for microphone access.
+- A service worker caches the app's files so it loads instantly.
+- **Speech recognition:** `webkitSpeechRecognition`, continuous, with interim results.
+  - On iOS this uses Apple's dictation engine, so Dictation must be turned on in iOS settings. iOS has no word hints (`phrases`) and no `processLocally`.
+  - On Android Chrome, use `processLocally` and `phrases` when available. The test tablet reported on-device recognition as unavailable.
+- **iOS audio:** set `navigator.audioSession.type = 'play-and-record'`, so tones play with the silent switch on and share the audio route with the microphone.
 - No accounts and no backend. Everything is stored in `localStorage` with a version number: settings, character strengths, the current time limit, and the "I was right" log.
 - The core logic is plain TypeScript with Vitest unit tests, kept separate from React and browser APIs: Morse timing, the scheduler, the adaptive time limit, and answer matching.
 
-## Step 0 — speech test page (go/no-go)
+## Step 0 — speech test page (go/no-go): **PASSED on iPhone, 2026-12-16**
+The page is at `spike/speech-test/` and live at `/speech-test/`. The results are on iPhone Safari with AirPods, in a quiet room, 81 trials:
+- **Continuous recognition** stayed up for the whole run with 0 restarts. Late final results and rewritten results from the previous utterance have to be filtered out (see Drill loop).
+- **Accuracy:** about 93% for NATO forms and about 85% for plain names, before applying the mishearing aliases. Remaining confusions include V → "Z" and L → "How".
+- **Timing:** median voice onset (start of speech) about 0.9 s after the tone. Median time from tone end to the recognizer's first matching partial result about 1.7 s, so the recognizer itself adds **about 0.8 s**. That is why the answer is timed from voice onset (see Drill loop).
+- **Microphone sharing:** the mic level meter (`getUserMedia` + AnalyserNode) runs alongside speech recognition on iOS without breaking it.
+
+The original plan for this step:
 Before building the app, a single-page test runs on the tablet. It plays a character, listens continuously, and logs what it hears. It also reports which features are available: `processLocally` and `phrases`.
 
 **Pass criteria:**
@@ -27,21 +38,37 @@ A–Z, 0–9, `.` `,` `/` `?` (41 in total), in three groups that can be switche
 ## Drill loop
 1. The scheduler picks a character, and it is played as a live sine tone using the Web Audio API (oscillator with a fade of about 5 ms at each end). There are no audio files.
 2. The response timer starts when the character **finishes** playing.
-3. Recognition runs continuously for the whole session. Anything heard while the app is making sound (tones or speech) is ignored. The first partial result that matches an accepted word counts as the answer.
-4. **Correct:** a pleasant two-note chime, generated with Web Audio.
-5. **Wrong or timeout:** a low buzz, generated with Web Audio. Then `speechSynthesis` says the answer, using NATO words for letters and numbers ("Bravo", "Niner", "Question mark"). The character is **not** replayed.
-6. After a miss, an **"I was right"** button shows for about 1.5 s. Pressing it changes the result to correct and reverses the time-limit change. The correction is logged on the device without telling the user. What the recognizer heard is never shown.
-7. Next character.
+3. **Response time = voice onset.** A mic level meter marks when the user starts speaking:
+   - The threshold is about 4× the calibrated noise floor, with an absolute minimum.
+   - The first ~120 ms after the tone are ignored, because of echo from the tone.
+   - The onset must fall within the time limit.
+   - The recognizer then has a grace period of about 2.5 s to report *what* was said. The onset only counts if a matching word follows, so a cough doesn't count as an answer.
+4. Recognition runs continuously for the whole session. Anything heard while the app is making sound (tones or speech) is ignored. Only words that are **new since the tone ended** count:
+   - If a result grows (e.g. "Kilo" → "Kilo Delta"), only the added words count.
+   - If a result is rewritten (e.g. "How" → "N"), it counts as new speech.
+   - A final result for an earlier result, with no interim results in this trial, is a late leftover and is ignored.
+   - The first new partial result that names a character ends the trial: correct if it is the played character, wrong if it is any other character.
+5. **Correct:** a pleasant two-note chime, generated with Web Audio.
+6. **Wrong or timeout:** a low buzz, generated with Web Audio. Then `speechSynthesis` says the answer, using NATO words for letters and numbers ("Bravo", "Niner", "Question mark"). The character is **not** replayed.
+7. After a miss, an **"I was right"** button shows for about 1.5 s. Pressing it changes the result to correct and reverses the time-limit change. The correction is logged on the device without telling the user. What the recognizer heard is never shown during a drill.
+8. Next character.
 
 ## Accepted answers
-Only exact matches count. The word list is passed to Chrome as recognition hints (`phrases`) when that is supported.
+- Matching is **against the played character**. The answer is accepted if the last 1–2 new words, or the whole new text, is one of that character's forms. Ambiguous words count for every character they name, so "oh" counts for both O and 0.
+- Where `phrases` is supported, the word list is passed to the recognizer as hints.
 - **Letters:** the letter name or the NATO word (Alfa/Alpha … Zulu).
 - **Numbers:** the ordinary word or the NATO pronunciation: wun, too, tree, fower, fife, six, seven, ait, niner, zero.
 - **Punctuation:** period / stop / full stop · comma · slash / stroke · question / question mark / query.
 - The spoken correction uses NATO words for letters and numbers, and "period", "comma", "slash", "question mark" for punctuation.
+- The recognizer also returns symbols and digits directly ("?", "/", "9"). Those are accepted.
+- **Mishearing aliases:** common misrecognitions are accepted for a character, but only if they are not another character's answer.
+  - The built-in list, from the Step 0 tests: sticks → 6 · fist / feist / ice → 5 · flash / lash → / · stephen / steuben → 7 · tengo → T · diner → 9 · deal → D · or → 4.
+  - The alias list is **visible on the Settings screen**. It grows from the "I was right" log.
+  - Confusions between two characters, such as V heard as "Z", stay misses.
 
 ## Adaptive time limit
 - One limit shared by all characters, **shown on screen**, and saved between sessions.
+- It is measured from the end of the tone to **voice onset**, not to recognition.
 - Starts at 3.0 s and stays between 0.5 s and 6.0 s.
 - Each correct answer shortens it by about 3%, and each miss lengthens it by about 15%. This holds the success rate at about 85%.
 
@@ -59,7 +86,7 @@ Only exact matches count. The word list is passed to Chrome as recognition hints
 - There is a "Ready…" pause of about 1 s before the first character, and again after resuming.
 - When the time is up, the current character finishes and then the summary appears.
 - The screen is kept on during a session (Wake Lock API).
-- If the recognizer stops on its own (routine in Chrome), it restarts quietly. After about 3 failures in a row, the app pauses and shows a message such as "Speech recognition stopped – check connection, then press Play".
+- If the recognizer stops on its own (routine in Chrome; it didn't happen on iOS in testing), it restarts quietly. After about 3 failures in a row, the app pauses and shows a message such as "Speech recognition stopped – check connection, then press Play".
 
 ## Screens
 - **Home:** Play, the current time limit, and links to Stats and Settings.
@@ -71,6 +98,7 @@ Only exact matches count. The word list is passed to Chrome as recognition hints
   - Tone: 400–1000 Hz, default 600
   - Session length: 1–30 min, default 5
   - Letters / Numbers / Symbols switches: default Letters only, and at least one must stay on
+  - Accepted mishearings (aliases), listed by character
   - Reset progress, with a confirmation step
 
 ## Morse timing
