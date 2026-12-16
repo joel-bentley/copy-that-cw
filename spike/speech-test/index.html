@@ -1,0 +1,442 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Copy That: speech test (Step 0)</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; background: #111; color: #eee; }
+  h1 { font-size: 1.2rem; margin: 0 0 12px; }
+  h2 { font-size: 1rem; margin: 20px 0 8px; color: #9cf; }
+  button { font-size: 1rem; padding: 10px 16px; margin: 4px 4px 4px 0; border-radius: 8px; border: 0; background: #2a6; color: #fff; }
+  button.secondary { background: #444; }
+  button.danger { background: #a33; }
+  button:disabled { opacity: .4; }
+  label { margin-right: 12px; }
+  input[type=number] { width: 5em; font-size: 1rem; }
+  #prompt { font-size: 3rem; text-align: center; margin: 16px 0; min-height: 4rem; }
+  #promptSub { text-align: center; color: #aaa; min-height: 1.5rem; }
+  #features, #summary { white-space: pre-wrap; font-family: ui-monospace, monospace; font-size: .85rem; background: #1b1b1b; padding: 8px; border-radius: 6px; }
+  #log { font-family: ui-monospace, monospace; font-size: .75rem; max-height: 40vh; overflow-y: auto; background: #1b1b1b; padding: 8px; border-radius: 6px; }
+  .ok { color: #6d6; } .bad { color: #f66; } .muted { color: #888; } .warn { color: #fc6; }
+</style>
+</head>
+<body>
+<h1>Copy That: speech test, Step 0 (go/no-go)</h1>
+
+<h2>1. Features detected</h2>
+<div id="features">checking…</div>
+<button id="btnInstall" class="secondary">Try installing the on-device en-US model</button>
+
+<h2>2. Settings</h2>
+<label>WPM <input id="wpm" type="number" value="20" min="5" max="40"></label>
+<label>Tone Hz <input id="hz" type="number" value="600" min="400" max="1000"></label>
+<label>Answer window s <input id="window" type="number" value="4" min="1" max="10" step="0.5"></label><br>
+<label><input id="useLocal" type="checkbox"> processLocally</label>
+<label><input id="usePhrases" type="checkbox" checked> phrases (biasing)</label>
+
+<h2>3. Recognition test</h2>
+<p class="muted">
+  Plays each character in the enabled set, prompting you to say it once as a NATO word and once as a letter name.
+  Read the prompt, wait for the tone to finish, then say the word. Run it in a quiet room, then again with background noise.
+</p>
+<label><input id="incLetters" type="checkbox" checked> Letters</label>
+<label><input id="incNumbers" type="checkbox" checked> Numbers</label>
+<label><input id="incSymbols" type="checkbox" checked> Symbols</label>
+<label>Condition <input id="condition" type="text" value="quiet" size="10"></label><br>
+<button id="btnRecog">Start recognition test</button>
+
+<h2>4. Bleed test (stay silent)</h2>
+<p class="muted">
+  Plays random characters on the speaker, optionally followed by the spoken NATO answer, while the mic listens.
+  Don't speak. Anything the recognizer hears is bleed from the app's own audio.
+</p>
+<label><input id="bleedSpeak" type="checkbox" checked> also speak the answer (speechSynthesis)</label>
+<label>Trials <input id="bleedN" type="number" value="30" min="5" max="200"></label><br>
+<button id="btnBleed">Start bleed test</button>
+
+<button id="btnStop" class="danger" disabled>Stop</button>
+
+<div id="prompt"></div>
+<div id="promptSub"></div>
+
+<h2>Summary</h2>
+<div id="summary">No runs yet.</div>
+<button id="btnCopy" class="secondary">Copy all results as JSON</button>
+<button id="btnClear" class="secondary">Clear results</button>
+
+<h2>Live log</h2>
+<div id="log"></div>
+
+<script>
+'use strict';
+
+// ---------- Morse + vocabulary ----------
+const MORSE = {
+  A:'.-',B:'-...',C:'-.-.',D:'-..',E:'.',F:'..-.',G:'--.',H:'....',I:'..',J:'.---',K:'-.-',L:'.-..',M:'--',
+  N:'-.',O:'---',P:'.--.',Q:'--.-',R:'.-.',S:'...',T:'-',U:'..-',V:'...-',W:'.--',X:'-..-',Y:'-.--',Z:'--..',
+  '0':'-----','1':'.----','2':'..---','3':'...--','4':'....-','5':'.....','6':'-....','7':'--...','8':'---..','9':'----.',
+  '.':'.-.-.-',',':'--..--','/':'-..-.','?':'..--..'
+};
+const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
+const NUMBERS = '0123456789'.split('');
+const SYMBOLS = ['.', ',', '/', '?'];
+
+// NATO forms (first is what we prompt / speak).
+const NATO = {
+  A:['alfa','alpha'],B:['bravo'],C:['charlie'],D:['delta'],E:['echo'],F:['foxtrot','fox trot'],G:['golf'],
+  H:['hotel'],I:['india'],J:['juliet','juliett'],K:['kilo'],L:['lima'],M:['mike'],N:['november'],O:['oscar'],
+  P:['papa'],Q:['quebec'],R:['romeo'],S:['sierra'],T:['tango'],U:['uniform'],V:['victor'],W:['whiskey','whisky'],
+  X:['x-ray','xray','x ray'],Y:['yankee'],Z:['zulu'],
+  '0':['zero'],'1':['wun','one','won'],'2':['too','two','to'],'3':['tree','three'],'4':['fower','four','for'],
+  '5':['fife','five'],'6':['six'],'7':['seven'],'8':['ait','eight','ate'],'9':['niner','nine'],
+  '.':['period','stop','full stop'],',':['comma'],'/':['slash','stroke'],'?':['question mark','question','query']
+};
+// Plain names (letter names / ordinary number words). Homophones included so we can see what Chrome emits.
+const PLAIN = {
+  A:['a','ay','eh'],B:['b','bee','be'],C:['c','see','sea'],D:['d','dee'],E:['e'],F:['f','ef','eff'],G:['g','gee'],
+  H:['h','aitch','age'],I:['i','eye','aye'],J:['j','jay'],K:['k','kay','okay'],L:['l','el','elle'],M:['m','em'],
+  N:['n','en'],O:['o','oh'],P:['p','pee','pea'],Q:['q','queue','cue'],R:['r','are','our'],S:['s','es','ess'],
+  T:['t','tee','tea'],U:['u','you'],V:['v','vee'],W:['w','double u','double you'],X:['x','ex'],Y:['y','why'],
+  Z:['z','zee','zed'],
+  '0':['zero','oh','0'],'1':['one','1'],'2':['two','2'],'3':['three','3'],'4':['four','4'],'5':['five','5'],
+  '6':['six','6'],'7':['seven','7'],'8':['eight','8'],'9':['nine','9'],
+  '.':['period','dot','.'],',':['comma',','],'/':['slash','/'],'?':['question mark','?']
+};
+const SPOKEN = { '.':'period', ',':'comma', '/':'slash', '?':'question mark' };
+const PROMPT_PLAIN = {
+  '.':'period', ',':'comma', '/':'slash', '?':'question mark',
+  '0':'zero','1':'one','2':'two','3':'three','4':'four','5':'five','6':'six','7':'seven','8':'eight','9':'nine'
+};
+
+function normalize(s) {
+  return s.toLowerCase()
+    .replace(/[.,!?]+$/g, '')            // trailing auto-punctuation
+    .replace(/[^a-z0-9.,/?\s-]/g, ' ')
+    .replace(/-/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+// Build lookup: normalized phrase -> char
+const LOOKUP = new Map();
+for (const [ch, forms] of Object.entries(NATO)) for (const f of forms) LOOKUP.set(normalize(f), ch);
+for (const [ch, forms] of Object.entries(PLAIN)) for (const f of forms) if (!LOOKUP.has(normalize(f))) LOOKUP.set(normalize(f), ch);
+// Raw punctuation chars Chrome may emit for "period", "question mark" etc.
+for (const ch of SYMBOLS) LOOKUP.set(ch, ch);
+
+// Return the char matched by the END of the transcript (last 1-2 words), or null.
+function matchTranscript(raw) {
+  const t = raw.trim();
+  if (SYMBOLS.includes(t)) return t;
+  const n = normalize(raw);
+  if (!n) return null;
+  if (LOOKUP.has(n)) return LOOKUP.get(n);
+  const words = n.split(' ');
+  for (const k of [2, 1]) {
+    if (words.length >= k) {
+      const tail = words.slice(-k).join(' ');
+      if (LOOKUP.has(tail)) return LOOKUP.get(tail);
+    }
+  }
+  return null;
+}
+const ALL_PHRASES = [...new Set([...Object.values(NATO).flat(), ...Object.values(PLAIN).flat()])]
+  .filter(p => /[a-z]/.test(p));
+
+// ---------- Audio ----------
+let ctx = null;
+function audio() {
+  if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
+  if (ctx.state === 'suspended') ctx.resume();
+  return ctx;
+}
+// Plays a character; resolves when the tone has finished. Returns {start, end} in performance.now() ms.
+function playChar(ch, wpm, hz) {
+  const ac = audio();
+  const dit = 1.2 / wpm;              // seconds
+  const ramp = 0.005;
+  const osc = ac.createOscillator();
+  const gain = ac.createGain();
+  osc.type = 'sine';
+  osc.frequency.value = hz;
+  gain.gain.value = 0;
+  osc.connect(gain).connect(ac.destination);
+  let t = ac.currentTime + 0.05;
+  const t0 = t;
+  for (const el of MORSE[ch]) {
+    const len = el === '.' ? dit : 3 * dit;
+    gain.gain.setValueAtTime(0, t);
+    gain.gain.linearRampToValueAtTime(0.5, t + ramp);
+    gain.gain.setValueAtTime(0.5, t + len - ramp);
+    gain.gain.linearRampToValueAtTime(0, t + len);
+    t += len + dit;
+  }
+  const endAt = t - dit;
+  osc.start(t0);
+  osc.stop(endAt + 0.02);
+  const nowPerf = performance.now(), nowAc = ac.currentTime;
+  const startPerf = nowPerf + (t0 - nowAc) * 1000;
+  const endPerf = nowPerf + (endAt - nowAc) * 1000;
+  return new Promise(res => { osc.onended = () => res({ start: startPerf, end: endPerf }); });
+}
+function speak(text) {
+  return new Promise(res => {
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = 'en-US';
+    const t0 = performance.now();
+    u.onend = () => res({ start: t0, end: performance.now() });
+    u.onerror = () => res({ start: t0, end: performance.now(), error: true });
+    speechSynthesis.speak(u);
+  });
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// ---------- Recognition ----------
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null;
+let listening = false;      // we want it running
+let restarts = 0;
+let resultHandler = null;   // (event-ish) => void
+const events = [];          // every recognition result, for the JSON dump
+
+function startRecognizer() {
+  if (!SR) throw new Error('SpeechRecognition not supported');
+  rec = new SR();
+  rec.lang = 'en-US';
+  rec.continuous = true;
+  rec.interimResults = true;
+  rec.maxAlternatives = 3;
+  if ($('useLocal').checked) {
+    try { rec.processLocally = true; } catch (e) { log('processLocally set failed: ' + e, 'warn'); }
+  }
+  if ($('usePhrases').checked && 'phrases' in rec && window.SpeechRecognitionPhrase) {
+    try {
+      rec.phrases = ALL_PHRASES.map(p => new SpeechRecognitionPhrase(p, 5.0));
+    } catch (e) { log('phrases set failed: ' + e, 'warn'); }
+  }
+  rec.onresult = e => {
+    const now = performance.now();
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const r = e.results[i];
+      const alts = Array.from(r).map(a => ({ t: a.transcript, c: a.confidence }));
+      const item = { at: now, final: r.isFinal, alts, match: matchTranscript(alts[0].t) };
+      events.push(item);
+      if (resultHandler) resultHandler(item);
+    }
+  };
+  rec.onerror = e => log('recognizer error: ' + e.error + (e.message ? ' ' + e.message : ''), 'bad');
+  rec.onend = () => {
+    if (listening) {
+      restarts++;
+      log('recognizer ended, restarting (#' + restarts + ')', 'muted');
+      try { rec.start(); } catch (e) { log('restart failed: ' + e, 'bad'); }
+    }
+  };
+  listening = true;
+  rec.start();
+}
+function stopRecognizer() {
+  listening = false;
+  resultHandler = null;
+  if (rec) { try { rec.stop(); } catch (e) {} }
+}
+
+// ---------- UI helpers ----------
+const $ = id => document.getElementById(id);
+function log(msg, cls = '') {
+  const d = document.createElement('div');
+  d.className = cls;
+  d.textContent = new Date().toISOString().slice(11, 23) + '  ' + msg;
+  $('log').prepend(d);
+}
+let running = false;
+function setRunning(r) {
+  running = r;
+  for (const id of ['btnRecog', 'btnBleed', 'btnInstall']) $(id).disabled = r;
+  $('btnStop').disabled = !r;
+}
+$('btnStop').onclick = () => { running = false; };
+
+const runs = JSON.parse(localStorage.getItem('morseSpikeRuns') || '[]');
+function saveRuns() { localStorage.setItem('morseSpikeRuns', JSON.stringify(runs)); renderSummary(); }
+
+function pct(a, b) { return b ? (100 * a / b).toFixed(1) + '%' : '-'; }
+function median(xs) { if (!xs.length) return null; const s = [...xs].sort((a, b) => a - b); return Math.round(s[Math.floor(s.length / 2)]); }
+function p90(xs) { if (!xs.length) return null; const s = [...xs].sort((a, b) => a - b); return Math.round(s[Math.floor(s.length * 0.9)]); }
+
+function renderSummary() {
+  if (!runs.length) { $('summary').textContent = 'No runs yet.'; return; }
+  const lines = [];
+  for (const r of runs) {
+    if (r.type === 'recognition') {
+      for (const mode of ['nato', 'plain']) {
+        const ts = r.trials.filter(t => t.mode === mode);
+        const ok = ts.filter(t => t.matched === t.target);
+        const lat = ok.map(t => t.latency);
+        lines.push(`[${r.condition}] ${mode.padEnd(5)} ${ok.length}/${ts.length} = ${pct(ok.length, ts.length)}  ` +
+          `latency median ${median(lat)} ms, p90 ${p90(lat)} ms`);
+      }
+      const misses = r.trials.filter(t => t.matched !== t.target)
+        .map(t => `${t.target}/${t.mode}→${t.matched ?? '∅'}("${t.heard}")`);
+      if (misses.length) lines.push('   misses: ' + misses.join('  '));
+      lines.push(`   restarts: ${r.restarts}, local: ${r.processLocally}, phrases: ${r.phrases}`);
+    } else if (r.type === 'bleed') {
+      lines.push(`[bleed] ${r.trials} trials, speak=${r.speak}: ${r.heardDuring} results during app audio, ` +
+        `${r.falseMatches} of them matched a character. Heard: ${r.heard.slice(0, 15).map(h => '"' + h + '"').join(' ')}`);
+    }
+  }
+  $('summary').textContent = lines.join('\n');
+}
+renderSummary();
+
+$('btnCopy').onclick = async () => {
+  const dump = JSON.stringify({ ua: navigator.userAgent, features: featureReport, runs }, null, 2);
+  try { await navigator.clipboard.writeText(dump); log('Results copied to clipboard', 'ok'); }
+  catch { log('Clipboard failed; JSON written to the console', 'warn'); console.log(dump); }
+};
+$('btnClear').onclick = () => { if (confirm('Clear all saved results?')) { runs.length = 0; saveRuns(); } };
+
+// ---------- Feature detection ----------
+let featureReport = {};
+async function detectFeatures() {
+  const f = featureReport;
+  f.secureContext = window.isSecureContext;
+  f.SpeechRecognition = !!window.SpeechRecognition;
+  f.webkitSpeechRecognition = !!window.webkitSpeechRecognition;
+  f.speechSynthesis = 'speechSynthesis' in window;
+  f.AudioContext = !!(window.AudioContext || window.webkitAudioContext);
+  f.wakeLock = 'wakeLock' in navigator;
+  if (SR) {
+    const probe = new SR();
+    f.processLocallyProp = 'processLocally' in probe;
+    f.phrasesProp = 'phrases' in probe;
+    f.SpeechRecognitionPhrase = !!window.SpeechRecognitionPhrase;
+    f.availableFn = typeof SR.available === 'function';
+    f.installFn = typeof SR.install === 'function';
+    if (f.availableFn) {
+      try { f.onDeviceEnUS = await SR.available({ langs: ['en-US'], processLocally: true }); }
+      catch (e) { f.onDeviceEnUS = 'error: ' + e.message; }
+    }
+  }
+  $('features').textContent = Object.entries(f).map(([k, v]) => `${k.padEnd(26)} ${v}`).join('\n');
+  $('useLocal').checked = f.onDeviceEnUS === 'available';
+  $('usePhrases').disabled = !f.phrasesProp;
+  if (!f.phrasesProp) $('usePhrases').checked = false;
+  $('btnInstall').disabled = !f.installFn;
+}
+detectFeatures();
+
+$('btnInstall').onclick = async () => {
+  try {
+    const ok = await SR.install({ langs: ['en-US'], processLocally: true });
+    log('install() returned ' + ok, ok ? 'ok' : 'warn');
+  } catch (e) { log('install() failed: ' + e.message, 'bad'); }
+  detectFeatures();
+};
+
+// ---------- Recognition test ----------
+function enabledChars() {
+  return [
+    ...($('incLetters').checked ? LETTERS : []),
+    ...($('incNumbers').checked ? NUMBERS : []),
+    ...($('incSymbols').checked ? SYMBOLS : []),
+  ];
+}
+function shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+
+$('btnRecog').onclick = async () => {
+  const wpm = +$('wpm').value, hz = +$('hz').value, windowMs = +$('window').value * 1000;
+  const trials = shuffle(enabledChars().flatMap(ch => [{ ch, mode: 'nato' }, { ch, mode: 'plain' }]));
+  const run = {
+    type: 'recognition', condition: $('condition').value, when: new Date().toISOString(),
+    wpm, hz, processLocally: $('useLocal').checked, phrases: $('usePhrases').checked, trials: [], restarts: 0,
+  };
+  setRunning(true);
+  restarts = 0;
+  audio();
+  try { startRecognizer(); } catch (e) { log(e.message, 'bad'); setRunning(false); return; }
+  await sleep(800);
+
+  for (let i = 0; i < trials.length && running; i++) {
+    const { ch, mode } = trials[i];
+    const say = mode === 'nato' ? NATO[ch][0] : (PROMPT_PLAIN[ch] || ch);
+    $('prompt').textContent = 'Say: ' + say;
+    $('promptSub').textContent = `${i + 1}/${trials.length}  (wait for the tone)`;
+    await sleep(900);
+
+    let gate = true;               // ignore results while our audio plays
+    let first = null, lastHeard = '';
+    resultHandler = item => {
+      if (gate) return;
+      lastHeard = item.alts[0].t;
+      if (!first && item.match) first = item;
+    };
+    const { end } = await playChar(ch, wpm, hz);
+    gate = false;
+    $('promptSub').textContent = `${i + 1}/${trials.length}  speak now`;
+
+    const deadline = end + windowMs;
+    while (running && !first && performance.now() < deadline) await sleep(20);
+    resultHandler = null;
+
+    const t = { target: ch, mode, said: say, matched: first ? first.match : null,
+                heard: first ? first.alts[0].t : lastHeard,
+                latency: first ? Math.round(first.at - end) : null,
+                final: first ? first.final : null };
+    run.trials.push(t);
+    const ok = t.matched === ch;
+    log(`${ch} (${mode}) heard "${t.heard}" → ${t.matched ?? '∅'} ${ok ? '✓ ' + t.latency + 'ms' : '✗'}`, ok ? 'ok' : 'bad');
+    $('prompt').textContent = ok ? '✓' : '✗ ' + (t.matched ?? '—');
+    // Let the recognizer flush the utterance so it doesn't leak into the next trial.
+    await sleep(700);
+  }
+
+  stopRecognizer();
+  run.restarts = restarts;
+  runs.push(run); saveRuns();
+  $('prompt').textContent = 'Done';
+  $('promptSub').textContent = '';
+  setRunning(false);
+};
+
+// ---------- Bleed test ----------
+$('btnBleed').onclick = async () => {
+  const wpm = +$('wpm').value, hz = +$('hz').value, n = +$('bleedN').value, speakIt = $('bleedSpeak').checked;
+  const pool = enabledChars();
+  const run = { type: 'bleed', when: new Date().toISOString(), wpm, hz, speak: speakIt, trials: 0,
+                heardDuring: 0, falseMatches: 0, heard: [] };
+  setRunning(true);
+  audio();
+  try { startRecognizer(); } catch (e) { log(e.message, 'bad'); setRunning(false); return; }
+  await sleep(800);
+
+  // Count everything heard while our audio plays, plus 1 s afterwards (recognizer lag).
+  let listenWindow = false;
+  resultHandler = item => {
+    if (!listenWindow) return;
+    run.heardDuring++;
+    if (item.match) run.falseMatches++;
+    run.heard.push(item.alts[0].t);
+    log(`bleed: "${item.alts[0].t}" → ${item.match ?? '∅'}`, item.match ? 'bad' : 'warn');
+  };
+  $('prompt').textContent = 'Stay silent…';
+  for (let i = 0; i < n && running; i++) {
+    const ch = pool[Math.floor(Math.random() * pool.length)];
+    $('promptSub').textContent = `${i + 1}/${n}`;
+    listenWindow = true;
+    await playChar(ch, wpm, hz);
+    if (speakIt) await speak(ch in SPOKEN ? SPOKEN[ch] : NATO[ch][0]);
+    await sleep(1000);
+    listenWindow = false;
+    run.trials++;
+    await sleep(300);
+  }
+  stopRecognizer();
+  runs.push(run); saveRuns();
+  $('prompt').textContent = 'Done';
+  $('promptSub').textContent = '';
+  setRunning(false);
+};
+</script>
+</body>
+</html>
