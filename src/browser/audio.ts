@@ -16,7 +16,7 @@ let ctx: AudioContext | null = null;
  * before the context is created, or tones obey the silent switch and fight the mic
  * for the audio route. Call first from a user gesture (e.g. the Play button).
  */
-function audioContext(): AudioContext {
+export function audioContext(): AudioContext {
   const nav = navigator as AudioSessionNavigator;
   if (nav.audioSession && nav.audioSession.type !== 'play-and-record') {
     try {

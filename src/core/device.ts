@@ -45,9 +45,19 @@ export interface Recognizer {
 }
 
 export interface MicLevel {
-  /** Start listening for voice onset (adapter calibrates the noise floor). */
+  /**
+   * Open the mic and calibrate the noise floor. Call from a user gesture (it may ask for
+   * permission). Rejects if the mic is unavailable or refused.
+   */
   start(): Promise<void>;
+  /** Close the mic. */
   stop(): void;
+  /**
+   * Watch for the next voice onset, starting at `fromMs` (the moment a tone ended, on the
+   * `Clock.now()` timeline). The adapter ignores its echo guard after `fromMs` and emits at
+   * most one onset per call. A new call replaces the previous one.
+   */
+  watchFrom(fromMs: number): void;
   /** Fired when voice onset is detected; `atMs` is on the same timeline as `Clock.now()`. */
   onVoiceOnset(listener: (atMs: number) => void): Unsubscribe;
 }

@@ -49,6 +49,8 @@ export interface FakeDeviceOptions {
   seed?: number;
   /** Initial stored state (what storage.load() returns). */
   saved?: unknown;
+  /** mic.start() rejects, as if the mic were refused or missing. */
+  micFails?: boolean;
 }
 
 export function createFakeDevice(options: FakeDeviceOptions = {}) {
@@ -79,6 +81,7 @@ export function createFakeDevice(options: FakeDeviceOptions = {}) {
   // --- mic ---
   const onsets = listeners<[number]>();
   let micRunning = false;
+  let micWatchingFrom: number | null = null;
 
   // --- storage / wake lock ---
   let doc: unknown = options.saved ?? null;
@@ -159,16 +162,26 @@ export function createFakeDevice(options: FakeDeviceOptions = {}) {
       },
     },
     mic: {
-      async start() {
+      start() {
+        if (options.micFails) return Promise.reject(new Error('fake mic: refused'));
         micRunning = true;
+        return Promise.resolve();
       },
       stop() {
         micRunning = false;
+        micWatchingFrom = null;
+      },
+      watchFrom(fromMs: number) {
+        micWatchingFrom = fromMs;
       },
       onVoiceOnset: onsets.add,
 
       get running() {
         return micRunning;
+      },
+      /** The `fromMs` of the latest watchFrom() call, or null. */
+      get watchingFrom() {
+        return micWatchingFrom;
       },
       emitOnset(atMs: number = now) {
         onsets.emit(atMs);

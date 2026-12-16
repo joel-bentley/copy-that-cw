@@ -15,8 +15,10 @@ export const DEFAULT_SETTINGS: EngineSettings = { wpm: 20, toneHz: 600, groups: 
 
 /** "Ready…" pause before the first character. */
 export const READY_MS = 1000;
-/** Fixed for now; ticket 04 makes it adaptive. Counted from tone end until recognition. */
+/** Fixed for now; ticket 04 makes it adaptive. The voice onset (or, without one, the word) must come this soon after the tone ends. */
 export const TIME_LIMIT_MS = 3000;
+/** After a voice onset within the limit, how long the recognizer has to report a word naming a character. */
+export const GRACE_MS = 2500;
 /** Pause after feedback before the next character. */
 export const NEXT_TRIAL_DELAY_MS = 800;
 
@@ -26,7 +28,17 @@ export interface ViewState {
   phase: Phase;
   timeLimitMs: number;
   /** The played character and whether it was answered correctly; set only once the trial is answered. */
-  answer: { character: string; correct: boolean } | null;
+  answer: Answer | null;
+}
+
+export interface Answer {
+  character: string;
+  correct: boolean;
+  /**
+   * Correct answers only: ms from the tone ending to voice onset. If the mic caught no onset,
+   * falls back to the time the recognizer reported the word. Null for a miss.
+   */
+  responseMs: number | null;
 }
 
 export interface SessionEngine {
@@ -46,7 +58,7 @@ export interface EngineOptions {
 
 export function createSessionEngine({ device, settings: partial, aliases = BUILTIN_ALIASES }: EngineOptions): SessionEngine {
   const settings: EngineSettings = { ...DEFAULT_SETTINGS, ...partial };
-  const { audio, recognizer, clock, random } = device;
+  const { audio, recognizer, mic, clock, random } = device;
   const listeners = new Set<(view: ViewState) => void>();
   const tracker = new TranscriptTracker();
 
@@ -55,6 +67,8 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
   let session = 0;
   let timer: TimerId | null = null;
   let target: string | null = null; // the character being listened for
+  let toneEndMs = 0;
+  let onsetMs: number | null = null; // voice onset in the current trial, if within the limit
   let unsubscribe: Unsubscribe[] = [];
 
   function setView(patch: Partial<ViewState>) {
@@ -87,6 +101,9 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
     await audio.playCharacter(ch, settings.wpm, settings.toneHz);
     if (s !== session) return;
     target = ch;
+    toneEndMs = clock.now();
+    onsetMs = null;
+    mic.watchFrom(toneEndMs);
     tracker.openTrial();
     setView({ phase: 'listening' });
     schedule(TIME_LIMIT_MS, () => void finishTrial(false));
@@ -98,7 +115,8 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
     target = null;
     cancelTimer();
     tracker.closeTrial();
-    setView({ phase: 'feedback', answer: { character: ch, correct } });
+    const responseMs = correct ? (onsetMs ?? clock.now()) - toneEndMs : null;
+    setView({ phase: 'feedback', answer: { character: ch, correct, responseMs } });
     if (correct) {
       await audio.playChime();
     } else {
@@ -108,6 +126,14 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
     }
     if (s !== session) return;
     schedule(NEXT_TRIAL_DELAY_MS, () => void startTrial());
+  }
+
+  function onVoiceOnset(atMs: number) {
+    if (target === null || onsetMs !== null) return;
+    if (atMs - toneEndMs > TIME_LIMIT_MS) return;
+    onsetMs = atMs;
+    cancelTimer();
+    schedule(Math.max(0, atMs + GRACE_MS - clock.now()), () => void finishTrial(false));
   }
 
   function onResults(results: RecognitionResult[]) {
@@ -126,8 +152,10 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
     play() {
       if (view.phase !== 'idle') return;
       audio.prepare();
-      unsubscribe = [recognizer.onResult(onResults)];
+      unsubscribe = [recognizer.onResult(onResults), mic.onVoiceOnset(onVoiceOnset)];
       recognizer.start();
+      // Without a mic level meter, answers are timed by recognition instead of voice onset.
+      mic.start().catch(() => {});
       setView({ phase: 'ready', answer: null });
       schedule(READY_MS, () => void startTrial());
     },
@@ -140,6 +168,7 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
       for (const u of unsubscribe) u();
       unsubscribe = [];
       recognizer.stop();
+      mic.stop();
       setView({ phase: 'idle', answer: null });
     },
     getView: () => view,

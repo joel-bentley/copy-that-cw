@@ -1,24 +1,17 @@
-// Assembles the browser Device. Audio, recognizer, clock, random and storage are real so far;
-// mic level and wake lock are placeholders filled in by later tickets.
+// Assembles the browser Device. Audio, recognizer, mic level, clock, random and storage are real so far;
+// wake lock is a placeholder filled in by a later ticket.
 import type { Device } from '../core/device';
 import { createBrowserAudio } from './audio';
+import { createBrowserMic } from './mic';
 import { createBrowserRecognizer } from './recognizer';
 
 const STORAGE_KEY = 'copyThat.state';
-
-function notYet(what: string): never {
-  throw new Error(`${what} is not implemented in the browser adapter yet`);
-}
 
 export function createBrowserDevice(): Device {
   return {
     audio: createBrowserAudio(),
     recognizer: createBrowserRecognizer(),
-    mic: {
-      start: () => notYet('mic.start'),
-      stop: () => {},
-      onVoiceOnset: () => () => {},
-    },
+    mic: createBrowserMic(),
     clock: {
       now: () => performance.now(),
       setTimeout: (cb, ms) => window.setTimeout(cb, ms),
