@@ -47,6 +47,30 @@ export interface SavedState {
   aliases: { added: AliasList; removed: AliasList };
 }
 
+/** Allowed range of each numeric setting (inclusive). */
+export const SETTING_RANGES = {
+  wpm: { min: 5, max: 40 },
+  toneHz: { min: 400, max: 1000 },
+  sessionMinutes: { min: 1, max: 30 },
+} as const;
+
+/**
+ * Apply a change from the Settings screen: numbers are rounded and kept in range, and a change
+ * that would turn every group off is ignored (a session always has characters).
+ */
+export function changeSettings(settings: SavedSettings, change: Partial<SavedSettings>): SavedSettings {
+  const next = { ...settings };
+  for (const key of Object.keys(SETTING_RANGES) as (keyof typeof SETTING_RANGES)[]) {
+    const v = change[key];
+    if (isNumber(v)) next[key] = Math.min(SETTING_RANGES[key].max, Math.max(SETTING_RANGES[key].min, Math.round(v)));
+  }
+  if (change.groups) {
+    const groups = (Object.keys(GROUPS) as Group[]).filter((g) => change.groups!.includes(g));
+    if (groups.length > 0) next.groups = groups;
+  }
+  return next;
+}
+
 export function defaultSavedState(): SavedState {
   return {
     version: SCHEMA_VERSION,
@@ -56,6 +80,11 @@ export function defaultSavedState(): SavedState {
     iWasRightLog: [],
     aliases: { added: {}, removed: {} },
   };
+}
+
+/** Reset progress: stats, the time limit and the "I was right" log go; settings and alias changes stay. */
+export function resetProgress(state: SavedState): SavedState {
+  return { ...defaultSavedState(), settings: state.settings, aliases: state.aliases };
 }
 
 /** Read the saved document, falling back to defaults for anything missing or unreadable. */
@@ -115,9 +144,9 @@ function parseSettings(raw: unknown, d: SavedSettings): SavedSettings {
     ? (Object.keys(GROUPS) as Group[]).filter((g) => (raw.groups as unknown[]).includes(g))
     : [];
   return {
-    wpm: inRange(raw.wpm, 5, 40, d.wpm),
-    toneHz: inRange(raw.toneHz, 400, 1000, d.toneHz),
-    sessionMinutes: inRange(raw.sessionMinutes, 1, 30, d.sessionMinutes),
+    wpm: inRange(raw.wpm, SETTING_RANGES.wpm.min, SETTING_RANGES.wpm.max, d.wpm),
+    toneHz: inRange(raw.toneHz, SETTING_RANGES.toneHz.min, SETTING_RANGES.toneHz.max, d.toneHz),
+    sessionMinutes: inRange(raw.sessionMinutes, SETTING_RANGES.sessionMinutes.min, SETTING_RANGES.sessionMinutes.max, d.sessionMinutes),
     groups: groups.length > 0 ? groups : d.groups,
   };
 }

@@ -3,7 +3,7 @@
 import type { Device, MicError, RecognitionResult, RecognizerError, TimerId, Unsubscribe } from './device';
 import { BUILTIN_ALIASES, GROUPS, spokenAnswer, type AliasList, type Group } from './forms';
 import { matchAnswer } from './matcher';
-import { loadSavedState, updateSavedState } from './savedState';
+import { changeSettings, loadSavedState, resetProgress, updateSavedState, type SavedSettings } from './savedState';
 import { createScheduler } from './scheduler';
 import { amendLastOutcome, characterReport, recordOutcome, strength, weakestCharacters, type CharacterReport } from './stats';
 import { nextTimeLimit } from './timeLimit';
@@ -96,6 +96,18 @@ export interface SessionEngine {
   closeSummary(): void;
   /** Overturn the last miss (only while `iWasRightAvailable`): it becomes correct and its limit change is undone. */
   iWasRight(): void;
+  /** The saved settings (what the next session will use). */
+  getSettings(): SavedSettings;
+  /**
+   * Change and save settings; they apply from the next session. Numbers are kept in range, and
+   * turning the last enabled group off is ignored. Returns the settings now saved.
+   */
+  changeSettings(change: Partial<SavedSettings>): SavedSettings;
+  /**
+   * Start over: clear character stats, the time limit and the "I was right" log (settings and
+   * alias changes stay). Only from Home (idle); the UI asks for confirmation first.
+   */
+  resetProgress(): void;
   getView(): ViewState;
   /** Every character's stats, in table order, from the saved state (enabled or not). */
   characterStats(): CharacterReport[];
@@ -112,11 +124,24 @@ const isMicRefused = (e: unknown) =>
   typeof e === 'object' && e !== null && (e as Partial<MicError>).kind === 'not-allowed';
 
 export function createSessionEngine({ device, settings: partial, aliases = BUILTIN_ALIASES }: EngineOptions): SessionEngine {
-  const settings: EngineSettings = { ...DEFAULT_SETTINGS, ...partial };
+  // Read from the saved settings at the start of each session; `partial` (tests) overrides them.
+  let settings: EngineSettings = currentSettings();
   const { audio, recognizer, mic, clock, random, wakeLock } = device;
   const listeners = new Set<(view: ViewState) => void>();
   const tracker = new TranscriptTracker();
   const scheduler = createScheduler(random);
+
+  function currentSettings(): EngineSettings {
+    const saved = loadSavedState(device.storage).settings;
+    return {
+      ...DEFAULT_SETTINGS,
+      wpm: saved.wpm,
+      toneHz: saved.toneHz,
+      groups: saved.groups,
+      sessionLengthMs: saved.sessionMinutes * 60_000,
+      ...partial,
+    };
+  }
 
   let view: ViewState = {
     phase: 'idle',
@@ -389,6 +414,7 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
         correctCount = 0;
         totalCount = 0;
         startTimeLimitMs = view.timeLimitMs;
+        settings = currentSettings();
         scheduler.reset();
         run();
       } else if (view.phase === 'paused') {
@@ -405,6 +431,17 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
     iWasRight,
     closeSummary() {
       if (view.phase === 'summary') setView({ phase: 'idle', summary: null });
+    },
+    getSettings: () => loadSavedState(device.storage).settings,
+    changeSettings(change) {
+      return updateSavedState(device.storage, (state) => ({ ...state, settings: changeSettings(state.settings, change) }))
+        .settings;
+    },
+    resetProgress() {
+      if (view.phase !== 'idle') return;
+      const { timeLimitMs } = updateSavedState(device.storage, resetProgress);
+      scheduler.reset();
+      setView({ timeLimitMs });
     },
     getView: () => view,
     characterStats: () => characterReport(loadSavedState(device.storage).stats),

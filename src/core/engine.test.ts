@@ -1187,3 +1187,156 @@ describe('session engine: "I was right"', () => {
     expect(JSON.stringify(views)).not.toContain('flibbert');
   });
 });
+
+describe('session engine: settings', () => {
+  const savedWith = (settings: object) => ({ version: 1, settings: { wpm: 20, toneHz: 600, sessionMinutes: 5, groups: ['letters'], ...settings } });
+
+  it('plays at the saved speed and tone, from the saved groups', async () => {
+    const device = createFakeDevice({ saved: savedWith({ wpm: 32, toneHz: 850, groups: ['numbers'] }) });
+    const engine = createSessionEngine({ device });
+    engine.play();
+    await untilTone(device);
+    expect(device.audio.playing).toMatchObject({ kind: 'character', wpm: 32, hz: 850 });
+    expect('0123456789').toContain(device.audio.lastCharacter);
+  });
+
+  it('changed speed, tone and session length apply to the next session, and are saved', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    await untilTone(device);
+    engine.stop();
+    engine.closeSummary();
+
+    expect(engine.changeSettings({ wpm: 15, toneHz: 450, sessionMinutes: 1 })).toMatchObject({ wpm: 15, toneHz: 450, sessionMinutes: 1 });
+    expect(engine.getSettings()).toEqual({ wpm: 15, toneHz: 450, sessionMinutes: 1, groups: ['letters'] });
+    const startedMs = device.clock.now();
+    engine.play();
+    await untilTone(device);
+    expect(device.audio.playing).toMatchObject({ kind: 'character', wpm: 15, hz: 450 });
+    await untilSummary(device, engine);
+    const lengthMs = device.clock.now() - startedMs;
+    expect(lengthMs).toBeGreaterThanOrEqual(60_000);
+    expect(lengthMs).toBeLessThan(75_000);
+
+    const reloaded = createSessionEngine({ device: createFakeDevice({ saved: device.storage.doc }) });
+    expect(reloaded.getSettings()).toEqual({ wpm: 15, toneHz: 450, sessionMinutes: 1, groups: ['letters'] });
+  });
+
+  it('will not turn off the last enabled group', () => {
+    const { device, engine } = setup();
+    expect(engine.changeSettings({ groups: [] })).toMatchObject({ groups: ['letters'] });
+    engine.changeSettings({ groups: ['numbers'] });
+    expect(engine.changeSettings({ groups: [] })).toMatchObject({ groups: ['numbers'] });
+    const reloaded = createSessionEngine({ device: createFakeDevice({ saved: device.storage.doc }) });
+    expect(reloaded.getSettings().groups).toEqual(['numbers']);
+  });
+
+  it('keeps numbers within their ranges', () => {
+    const { engine } = setup();
+    expect(engine.changeSettings({ wpm: 99, toneHz: 50, sessionMinutes: 0 })).toEqual({
+      wpm: 40, toneHz: 400, sessionMinutes: 1, groups: ['letters'],
+    });
+    expect(engine.changeSettings({ wpm: 2, toneHz: 5000, sessionMinutes: 45 })).toMatchObject({ wpm: 5, toneHz: 1000, sessionMinutes: 30 });
+  });
+
+  it('turning on Numbers and Symbols brings them into play next session', async () => {
+    const { device, engine } = setup();
+    engine.changeSettings({ groups: ['letters', 'numbers', 'symbols'], sessionMinutes: 30 });
+    engine.play();
+    const played = new Set<string>();
+    for (let i = 0; i < 150; i++) {
+      const ch = await nextTrial(device);
+      played.add(ch);
+      device.recognizer.emit(i, ch);
+    }
+    expect([...played].some((ch) => /[0-9]/.test(ch))).toBe(true);
+    expect([...played].some((ch) => '.,/?'.includes(ch))).toBe(true);
+    expect([...played].some((ch) => /[A-Z]/.test(ch))).toBe(true);
+  });
+});
+
+describe('session engine: numbers and symbols', () => {
+  it.each([
+    ['9', 'nine', 'an ordinary word'],
+    ['9', 'niner', 'NATO'],
+    ['3', 'tree', 'NATO'],
+    ['4', 'fower', 'NATO'],
+    ['8', 'eight', 'an ordinary word'],
+    ['0', 'zero', 'NATO'],
+    ['1', 'one', 'an ordinary word'],
+    ['5', '5', 'the raw digit'],
+    ['?', 'question mark', 'its name'],
+    ['.', 'period', 'its name'],
+    [',', 'comma', 'its name'],
+    ['/', 'slash', 'its name'],
+    ['/', '/', 'the raw symbol'],
+    ['?', '?', 'the raw symbol'],
+  ])('a %s trial is answered by "%s" (%s)', async (ch, said) => {
+    const { device, engine } = setup({ groups: ['numbers', 'symbols'], sessionLengthMs: 3_600_000 });
+    engine.play();
+    await trialFor(device, ch);
+    device.recognizer.emit(0, said);
+    expect(engine.getView().answer).toMatchObject({ character: ch, correct: true });
+  });
+
+  it.each([
+    ['0', 'Zero'], ['1', 'Wun'], ['2', 'Too'], ['3', 'Tree'], ['4', 'Fower'],
+    ['5', 'Fife'], ['6', 'Six'], ['7', 'Seven'], ['8', 'Eight'], ['9', 'Niner'],
+    ['.', 'Period'], [',', 'Comma'], ['/', 'Slash'], ['?', 'Question mark'],
+  ])('a missed %s is corrected aloud as "%s"', async (ch, spoken) => {
+    const { device, engine } = setup({ groups: ['numbers', 'symbols'], sessionLengthMs: 3_600_000 });
+    engine.play();
+    await trialFor(device, ch);
+    await device.clock.advance(engine.getView().timeLimitMs);
+    await device.audio.finish(); // buzz
+    expect(device.audio.playing).toEqual({ kind: 'speak', text: spoken });
+  });
+});
+
+describe('session engine: reset progress', () => {
+  const saved = {
+    version: 1,
+    settings: { wpm: 25, toneHz: 700, sessionMinutes: 10, groups: ['letters', 'numbers'] },
+    timeLimitMs: 1500,
+    stats: { K: { recent: [{ correct: true, responseMs: 800, timeLimitMs: 2000 }] } },
+    iWasRightLog: [{ heard: 'sticks', character: '6', atMs: 1234 }],
+    aliases: { added: { '6': ['sicks'] }, removed: { '5': ['ice'] } },
+  };
+
+  it('clears stats, the time limit and the "I was right" log, and keeps settings and alias changes', () => {
+    const device = createFakeDevice({ saved });
+    const engine = createSessionEngine({ device });
+    engine.resetProgress();
+    expect(device.storage.doc).toEqual({
+      version: 1,
+      settings: saved.settings,
+      timeLimitMs: 3000,
+      stats: {},
+      iWasRightLog: [],
+      aliases: saved.aliases,
+    });
+    expect(engine.getView().timeLimitMs).toBe(3000);
+    expect(engine.characterStats().every((s) => !s.tried)).toBe(true);
+  });
+
+  it('the next session starts from the reset limit', async () => {
+    const device = createFakeDevice({ saved });
+    const engine = createSessionEngine({ device });
+    engine.resetProgress();
+    engine.play();
+    await nextTrial(device);
+    await device.clock.advance(2999);
+    expect(engine.getView().phase).toBe('listening');
+    engine.stop();
+    expect(engine.getView().summary).toMatchObject({ startTimeLimitMs: 3000 });
+  });
+
+  it('does nothing during a session', async () => {
+    const device = createFakeDevice({ saved });
+    const engine = createSessionEngine({ device });
+    engine.play();
+    await untilTone(device);
+    engine.resetProgress();
+    expect(device.storage.doc).toMatchObject({ timeLimitMs: 1500, iWasRightLog: saved.iWasRightLog });
+  });
+});

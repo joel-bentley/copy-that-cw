@@ -2,6 +2,8 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import { onAppBackgrounded } from '../browser/lifecycle';
 import type { Device } from '../core/device';
 import { createSessionEngine, type Problem, type SessionEngine, type Summary, type ViewState } from '../core/engine';
+import type { Group } from '../core/forms';
+import { SETTING_RANGES, type SavedSettings } from '../core/savedState';
 import type { CharacterReport } from '../core/stats';
 
 const seconds = (ms: number) => (ms / 1000).toFixed(1) + ' s';
@@ -25,10 +27,13 @@ export function App({ device }: { device: Device }) {
   const [engine] = useState<SessionEngine>(() => createSessionEngine({ device }));
   const view = useSyncExternalStore(engine.subscribe, engine.getView);
   useEffect(() => onAppBackgrounded(() => engine.appBackgrounded()), [engine]);
-  const [screen, setScreen] = useState<'home' | 'stats'>('home');
+  const [screen, setScreen] = useState<'home' | 'stats' | 'settings'>('home');
 
   if (view.phase === 'idle' && screen === 'stats') {
     return <StatsScreen stats={engine.characterStats()} onBack={() => setScreen('home')} />;
+  }
+  if (view.phase === 'idle' && screen === 'settings') {
+    return <SettingsScreen engine={engine} onBack={() => setScreen('home')} />;
   }
   if (view.phase === 'idle') {
     return (
@@ -42,6 +47,9 @@ export function App({ device }: { device: Device }) {
         <nav className="links">
           <button className="link" onClick={() => setScreen('stats')}>
             Stats
+          </button>
+          <button className="link" onClick={() => setScreen('settings')}>
+            Settings
           </button>
         </nav>
       </main>
@@ -149,5 +157,131 @@ function StatsScreen({ stats, onBack }: { stats: CharacterReport[]; onBack: () =
         Back
       </button>
     </main>
+  );
+}
+
+const GROUP_LABELS: Record<Group, string> = { letters: 'Letters', numbers: 'Numbers', symbols: 'Symbols' };
+
+function SettingsScreen({ engine, onBack }: { engine: SessionEngine; onBack: () => void }) {
+  const [settings, setSettings] = useState<SavedSettings>(() => engine.getSettings());
+  const change = (c: Partial<SavedSettings>) => setSettings(engine.changeSettings(c));
+  const toggleGroup = (g: Group, on: boolean) =>
+    change({ groups: on ? [...settings.groups, g] : settings.groups.filter((x) => x !== g) });
+
+  return (
+    <main className="settings">
+      <h1>Settings</h1>
+      <section>
+        <RangeSetting
+          label="Character speed"
+          unit="WPM"
+          value={settings.wpm}
+          range={SETTING_RANGES.wpm}
+          onChange={(wpm) => change({ wpm })}
+        />
+        <RangeSetting
+          label="Tone"
+          unit="Hz"
+          step={10}
+          value={settings.toneHz}
+          range={SETTING_RANGES.toneHz}
+          onChange={(toneHz) => change({ toneHz })}
+        />
+        <RangeSetting
+          label="Session length"
+          unit="min"
+          value={settings.sessionMinutes}
+          range={SETTING_RANGES.sessionMinutes}
+          onChange={(sessionMinutes) => change({ sessionMinutes })}
+        />
+        <fieldset className="groups">
+          <legend>Characters</legend>
+          {(Object.keys(GROUP_LABELS) as Group[]).map((g) => {
+            const on = settings.groups.includes(g);
+            const last = on && settings.groups.length === 1;
+            return (
+              <label key={g}>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  checked={on}
+                  disabled={last}
+                  onChange={(e) => toggleGroup(g, e.target.checked)}
+                />
+                {GROUP_LABELS[g]}
+              </label>
+            );
+          })}
+        </fieldset>
+      </section>
+
+      {/* Ticket 09: the alias list (by character, removable) and alias suggestions go here. */}
+
+      <section>
+        <h2>Progress</h2>
+        <ResetProgress onReset={() => engine.resetProgress()} />
+      </section>
+
+      <button className="play" onClick={onBack}>
+        Back
+      </button>
+    </main>
+  );
+}
+
+function RangeSetting(props: {
+  label: string;
+  unit: string;
+  value: number;
+  range: { min: number; max: number };
+  step?: number;
+  onChange: (value: number) => void;
+}) {
+  return (
+    <label className="setting">
+      <span>{props.label}</span>
+      <span className="setting-value">
+        {props.value} {props.unit}
+      </span>
+      <input
+        type="range"
+        min={props.range.min}
+        max={props.range.max}
+        step={props.step ?? 1}
+        value={props.value}
+        onChange={(e) => props.onChange(Number(e.target.value))}
+      />
+    </label>
+  );
+}
+
+function ResetProgress({ onReset }: { onReset: () => void }) {
+  const [state, setState] = useState<'idle' | 'confirming' | 'done'>('idle');
+  if (state === 'confirming') {
+    return (
+      <div className="reset-confirm" role="alertdialog" aria-label="Reset progress">
+        <p>Clear all character stats, the time limit and the “I was right” log? Settings and aliases are kept.</p>
+        <button
+          className="reset confirm"
+          onClick={() => {
+            onReset();
+            setState('done');
+          }}
+        >
+          Reset
+        </button>
+        <button className="link" onClick={() => setState('idle')}>
+          Cancel
+        </button>
+      </div>
+    );
+  }
+  return (
+    <>
+      <button className="reset" onClick={() => setState('confirming')}>
+        Reset progress
+      </button>
+      {state === 'done' && <p className="limit">Progress reset.</p>}
+    </>
   );
 }
