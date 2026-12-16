@@ -109,7 +109,7 @@ describe('session engine: core drill loop', () => {
     engine.play();
     const ch = await nextTrial(device);
     device.recognizer.emit(0, NAMES[ch]);
-    expect(engine.getView().answer).toEqual({ character: ch, correct: true });
+    expect(engine.getView().answer).toMatchObject({ character: ch, correct: true });
   });
 
   it('accepts a digit or a symbol returned by the recognizer', async () => {
@@ -118,7 +118,7 @@ describe('session engine: core drill loop', () => {
       engine.play();
       const ch = await nextTrial(device);
       device.recognizer.emit(0, ch);
-      expect(engine.getView().answer).toEqual({ character: ch, correct: true });
+      expect(engine.getView().answer).toMatchObject({ character: ch, correct: true });
     }
   });
 
@@ -127,7 +127,7 @@ describe('session engine: core drill loop', () => {
     engine.play();
     await trialFor(device, '6');
     device.recognizer.emit(5, 'sticks');
-    expect(engine.getView().answer).toEqual({ character: '6', correct: true });
+    expect(engine.getView().answer).toMatchObject({ character: '6', correct: true });
   });
 
   it('a wrong character ends the trial at once as a miss: buzz, then the NATO answer, no replay', async () => {
@@ -144,7 +144,7 @@ describe('session engine: core drill loop', () => {
 
     // A later correction in the same breath doesn't change anything.
     device.recognizer.emit(9, 'um Delta Bravo');
-    expect(engine.getView().answer).toEqual({ character: 'B', correct: false });
+    expect(engine.getView().answer).toMatchObject({ character: 'B', correct: false });
   });
 
   it('speaks NATO numbers and punctuation names after a miss', async () => {
@@ -181,7 +181,7 @@ describe('session engine: core drill loop', () => {
     const first = await nextTrial(device);
     device.recognizer.emit(0, NATO[first]);
     await device.audio.finish(); // chime
-    expect(engine.getView().answer).toEqual({ character: first, correct: true });
+    expect(engine.getView().answer).toMatchObject({ character: first, correct: true });
 
     await untilTone(device);
     expect(engine.getView()).toMatchObject({ phase: 'playing', answer: null });
@@ -227,7 +227,7 @@ describe('session engine: core drill loop', () => {
     const second = await nextTrial(device);
     device.recognizer.emit(0, 'um uh');
     device.recognizer.emit(0, `um uh ${NATO[second]}`, { final: true });
-    expect(engine.getView().answer).toEqual({ character: second, correct: true });
+    expect(engine.getView().answer).toMatchObject({ character: second, correct: true });
   });
 
   it('counts only the words added to a growing result ("Kilo" → "Kilo Delta")', async () => {
@@ -241,7 +241,7 @@ describe('session engine: core drill loop', () => {
     device.recognizer.emit(0, `${NATO[first]} um`);
     expect(engine.getView()).toMatchObject({ phase: 'listening', answer: null });
     device.recognizer.emit(0, `${NATO[first]} um ${NATO[second]}`);
-    expect(engine.getView().answer).toEqual({ character: second, correct: true });
+    expect(engine.getView().answer).toMatchObject({ character: second, correct: true });
   });
 
   it('words from before the tone never combine with new ones', async () => {
@@ -249,7 +249,7 @@ describe('session engine: core drill loop', () => {
     engine.play();
     await trialFor(device, '/');
     device.recognizer.emit(0, 'question'); // names "?": a miss
-    expect(engine.getView().answer).toEqual({ character: '/', correct: false });
+    expect(engine.getView().answer).toMatchObject({ character: '/', correct: false });
 
     await device.clock.advance(3000);
     await trialFor(device, '?');
@@ -266,7 +266,7 @@ describe('session engine: core drill loop', () => {
 
     const second = await nextTrial(device);
     device.recognizer.emit(0, `${NATO[first]} ${NATO[otherLetter(second)]}`);
-    expect(engine.getView().answer).toEqual({ character: second, correct: false });
+    expect(engine.getView().answer).toMatchObject({ character: second, correct: false });
   });
 
   it('counts a rewritten result as new speech ("How" → "N")', async () => {
@@ -280,7 +280,7 @@ describe('session engine: core drill loop', () => {
 
     const second = await nextTrial(device);
     device.recognizer.emit(0, NAMES[second].toUpperCase());
-    expect(engine.getView().answer).toEqual({ character: second, correct: true });
+    expect(engine.getView().answer).toMatchObject({ character: second, correct: true });
   });
 
   it('ignores speech heard while the tone plays', async () => {
@@ -293,7 +293,7 @@ describe('session engine: core drill loop', () => {
 
     // ... but a fresh result after the tone counts.
     device.recognizer.emit(1, NATO[ch]);
-    expect(engine.getView().answer).toEqual({ character: ch, correct: true });
+    expect(engine.getView().answer).toMatchObject({ character: ch, correct: true });
   });
 
   it('ignores speech heard during the buzz and the spoken answer', async () => {
@@ -305,14 +305,14 @@ describe('session engine: core drill loop', () => {
     await device.audio.finish();
     device.recognizer.emit(4, 'Bravo'); // the app's own voice
     await device.audio.finish();
-    expect(engine.getView().answer).toEqual({ character: 'B', correct: false });
+    expect(engine.getView().answer).toMatchObject({ character: 'B', correct: false });
 
     const next = await nextTrial(device);
     device.recognizer.emit(4, 'Bravo', { final: true });
     device.recognizer.emit(3, 'Bravo', { final: true });
     expect(engine.getView()).toMatchObject({ phase: 'listening', answer: null });
     device.recognizer.emit(5, NATO[next]);
-    expect(engine.getView().answer).toEqual({ character: next, correct: true });
+    expect(engine.getView().answer).toMatchObject({ character: next, correct: true });
   });
 
   it('notifies subscribers of view changes', async () => {
@@ -510,5 +510,97 @@ describe('session engine: session controls', () => {
     await nextTrial(device);
     engine.stop();
     expect(engine.getView().summary).toMatchObject({ correct: 0, total: 0 });
+  });
+});
+
+describe('session engine: voice-onset timing', () => {
+  it('an onset with no word naming a character is a miss when the grace period ends', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    const ch = await nextTrial(device);
+    await device.clock.advance(2000);
+    device.mic.emitOnset(); // a cough at 2.0 s
+    device.recognizer.emit(0, 'banana');
+
+    await device.clock.advance(2499); // 2.5 s grace from the onset: still waiting at 4.499 s
+    expect(engine.getView()).toMatchObject({ phase: 'listening', answer: null });
+
+    await device.clock.advance(1);
+    expect(engine.getView()).toMatchObject({ phase: 'feedback', answer: { character: ch, correct: false } });
+    expect(device.audio.playing).toEqual({ kind: 'buzz' });
+  });
+
+  it('an onset after the limit is a miss, even if the word follows', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    const ch = await nextTrial(device);
+    await device.clock.advance(3200);
+    device.mic.emitOnset();
+    device.recognizer.emit(0, NATO[ch]);
+    expect(engine.getView().answer).toMatchObject({ character: ch, correct: false, responseMs: null });
+    expect(device.audio.calls.filter((c) => c.kind === 'chime')).toEqual([]);
+  });
+
+  it('an onset within the limit with the word arriving after the limit, within the grace period, is correct', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    const ch = await nextTrial(device);
+    await device.clock.advance(2800);
+    device.mic.emitOnset();
+    await device.clock.advance(1900); // 4.7 s after the tone, 1.9 s after the onset
+    expect(engine.getView()).toMatchObject({ phase: 'listening', answer: null });
+
+    device.recognizer.emit(0, NATO[ch]);
+    expect(engine.getView()).toMatchObject({ phase: 'feedback', answer: { character: ch, correct: true } });
+    expect(device.audio.playing).toEqual({ kind: 'chime' });
+  });
+
+  it('records the response time from the tone ending to voice onset, not to recognition', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    const ch = await nextTrial(device);
+    await device.clock.advance(850);
+    device.mic.emitOnset();
+    await device.clock.advance(800);
+    device.recognizer.emit(0, NATO[ch]);
+    expect(engine.getView().answer).toMatchObject({ character: ch, correct: true, responseMs: 850 });
+  });
+
+  it('without a detected onset, a word within the limit still counts, timed by recognition', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    const ch = await nextTrial(device);
+    await device.clock.advance(1200);
+    device.recognizer.emit(0, NATO[ch]);
+    expect(engine.getView().answer).toEqual({ character: ch, correct: true, responseMs: 1200 });
+  });
+
+  it('play starts the mic level meter straight away; stop turns it off', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    expect(device.mic.running).toBe(true);
+    await untilTone(device);
+    engine.stop();
+    expect(device.mic.running).toBe(false);
+  });
+
+  it('asks the mic to watch for onset from the moment each tone ends', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    await untilTone(device);
+    expect(device.mic.watchingFrom).toBeNull();
+    await device.clock.advance(70);
+    await device.audio.finish();
+    expect(device.mic.watchingFrom).toBe(device.clock.now());
+  });
+
+  it('keeps drilling, timed by recognition, if the mic cannot start', async () => {
+    const device = createFakeDevice({ micFails: true });
+    const engine = createSessionEngine({ device });
+    engine.play();
+    const ch = await nextTrial(device);
+    await device.clock.advance(900);
+    device.recognizer.emit(0, NATO[ch]);
+    expect(engine.getView().answer).toEqual({ character: ch, correct: true, responseMs: 900 });
   });
 });

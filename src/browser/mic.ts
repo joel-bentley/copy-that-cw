@@ -1,0 +1,106 @@
+// Browser mic level adapter: getUserMedia + AnalyserNode, polled for voice onset.
+// Lifted from the Step 0 test page (spike/speech-test). Runs alongside speech recognition.
+import type { MicLevel, Unsubscribe } from '../core/device';
+import { audioContext } from './audio';
+
+const CALIBRATE_MS = 600; // noise-floor calibration window
+const CALIBRATE_STEP_MS = 20;
+const FLOOR_PERCENTILE = 0.9;
+const THRESHOLD_FACTOR = 4; // onset = level above 4 × the noise floor ...
+const MIN_THRESHOLD = 0.01; // ... and never below this absolute RMS level
+const GUARD_MS = 120; // ignore the tone's echo just after it ends
+const POLL_MS = 10;
+
+interface Open {
+  stream: MediaStream;
+  source: MediaStreamAudioSourceNode;
+  analyser: AnalyserNode;
+  buf: Float32Array<ArrayBuffer>;
+  threshold: number | null; // null until calibrated
+}
+
+export function createBrowserMic(): MicLevel {
+  const listeners = new Set<(atMs: number) => void>();
+  let open: Open | null = null;
+  let generation = 0; // bumped by stop(), so a start() still in flight gives up
+  let watchFrom: number | null = null;
+  let poll: number | null = null;
+
+  function level(m: Open): number {
+    m.analyser.getFloatTimeDomainData(m.buf);
+    let sum = 0;
+    for (const v of m.buf) sum += v * v;
+    return Math.sqrt(sum / m.buf.length);
+  }
+
+  function stopPolling() {
+    if (poll !== null) window.clearInterval(poll);
+    poll = null;
+  }
+
+  function tick() {
+    if (!open || open.threshold === null || watchFrom === null) return;
+    const now = performance.now();
+    if (now < watchFrom + GUARD_MS) return;
+    if (level(open) > open.threshold) {
+      watchFrom = null;
+      stopPolling();
+      for (const l of [...listeners]) l(now);
+    }
+  }
+
+  function startPolling() {
+    if (poll === null) poll = window.setInterval(tick, POLL_MS);
+  }
+
+  const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
+
+  return {
+    async start() {
+      const g = ++generation;
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true },
+      });
+      if (g !== generation) {
+        for (const t of stream.getTracks()) t.stop();
+        return;
+      }
+      const ac = audioContext();
+      const source = ac.createMediaStreamSource(stream);
+      const analyser = ac.createAnalyser();
+      analyser.fftSize = 1024;
+      source.connect(analyser);
+      const m: Open = { stream, source, analyser, buf: new Float32Array(analyser.fftSize), threshold: null };
+      open = m;
+
+      const samples: number[] = [];
+      const t0 = performance.now();
+      while (performance.now() - t0 < CALIBRATE_MS) {
+        samples.push(level(m));
+        await sleep(CALIBRATE_STEP_MS);
+        if (g !== generation) return;
+      }
+      samples.sort((a, b) => a - b);
+      const floor = samples[Math.floor(samples.length * FLOOR_PERCENTILE)] ?? 0;
+      m.threshold = Math.max(floor * THRESHOLD_FACTOR, MIN_THRESHOLD);
+    },
+    stop() {
+      generation++;
+      watchFrom = null;
+      stopPolling();
+      if (open) {
+        open.source.disconnect();
+        for (const t of open.stream.getTracks()) t.stop();
+        open = null;
+      }
+    },
+    watchFrom(fromMs) {
+      watchFrom = fromMs;
+      startPolling();
+    },
+    onVoiceOnset(listener): Unsubscribe {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+}

@@ -22,8 +22,10 @@ export const DEFAULT_SETTINGS: EngineSettings = {
 
 /** "Ready…" pause before the first character and after each resume. */
 export const READY_MS = 1000;
-/** Fixed for now; ticket 04 makes it adaptive. Counted from tone end until recognition. */
+/** Fixed for now; ticket 04 makes it adaptive. The voice onset (or, without one, the word) must come this soon after the tone ends. */
 export const TIME_LIMIT_MS = 3000;
+/** After a voice onset within the limit, how long the recognizer has to report a word naming a character. */
+export const GRACE_MS = 2500;
 /** Pause after feedback before the next character. */
 export const NEXT_TRIAL_DELAY_MS = 800;
 
@@ -45,9 +47,19 @@ export interface ViewState {
   phase: Phase;
   timeLimitMs: number;
   /** The played character and whether it was answered correctly; set only once the trial is answered. */
-  answer: { character: string; correct: boolean } | null;
+  answer: Answer | null;
   /** Set in the 'summary' phase. */
   summary: Summary | null;
+}
+
+export interface Answer {
+  character: string;
+  correct: boolean;
+  /**
+   * Correct answers only: ms from the tone ending to voice onset. If the mic caught no onset,
+   * falls back to the time the recognizer reported the word. Null for a miss.
+   */
+  responseMs: number | null;
 }
 
 export interface SessionEngine {
@@ -92,6 +104,8 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
   let startTimeLimitMs = TIME_LIMIT_MS;
   let timer: TimerId | null = null;
   let target: string | null = null; // the character being listened for
+  let toneEndMs = 0;
+  let onsetMs: number | null = null; // voice onset in the current trial, if within the limit
   let unsubscribe: Unsubscribe[] = [];
 
   function setView(patch: Partial<ViewState>) {
@@ -124,6 +138,9 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
     await audio.playCharacter(ch, settings.wpm, settings.toneHz);
     if (s !== session) return;
     target = ch;
+    toneEndMs = clock.now();
+    onsetMs = null;
+    mic.watchFrom(toneEndMs);
     tracker.openTrial();
     setView({ phase: 'listening' });
     schedule(TIME_LIMIT_MS, () => void finishTrial(false));
@@ -137,7 +154,8 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
     tracker.closeTrial();
     totalCount++;
     if (correct) correctCount++;
-    setView({ phase: 'feedback', answer: { character: ch, correct } });
+    const responseMs = correct ? (onsetMs ?? clock.now()) - toneEndMs : null;
+    setView({ phase: 'feedback', answer: { character: ch, correct, responseMs } });
     if (correct) {
       await audio.playChime();
     } else {
@@ -161,21 +179,14 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
   /** Start (or restart after a pause) running: devices on, "Ready…", then trials. */
   function run() {
     audio.prepare();
-    unsubscribe = [recognizer.onResult(onResults)];
+    unsubscribe = [recognizer.onResult(onResults), mic.onVoiceOnset(onVoiceOnset)];
     recognizer.start();
-    startMic();
+    // Without a mic level meter, answers are timed by recognition instead of voice onset.
+    mic.start().catch(() => {});
     void wakeLock.acquire().catch(() => {}); // best effort: the drill works without it
     runningSinceMs = clock.now();
     setView({ phase: 'ready', answer: null, summary: null });
     schedule(READY_MS, () => void startTrial());
-  }
-
-  function startMic() {
-    try {
-      void mic.start().catch(() => {});
-    } catch {
-      // no mic level available: the drill still works on recognizer timing
-    }
   }
 
   /** Stop running: drop the current trial unscored, silence everything, stop the clock. */
@@ -212,6 +223,14 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
     if (!RUNNING.includes(view.phase)) return;
     halt();
     setView({ phase: 'paused', answer: null });
+  }
+
+  function onVoiceOnset(atMs: number) {
+    if (target === null || onsetMs !== null) return;
+    if (atMs - toneEndMs > TIME_LIMIT_MS) return;
+    onsetMs = atMs;
+    cancelTimer();
+    schedule(Math.max(0, atMs + GRACE_MS - clock.now()), () => void finishTrial(false));
   }
 
   function onResults(results: RecognitionResult[]) {
