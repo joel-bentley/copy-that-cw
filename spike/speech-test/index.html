@@ -34,6 +34,7 @@
 <label>Answer window s <input id="window" type="number" value="4" min="1" max="10" step="0.5"></label><br>
 <label><input id="useLocal" type="checkbox"> processLocally</label>
 <label><input id="usePhrases" type="checkbox" checked> phrases (biasing)</label>
+<label><input id="useOnset" type="checkbox" checked> voice-onset timing (mic level)</label>
 
 <h2>3. Recognition test</h2>
 <p class="muted">
@@ -202,6 +203,7 @@ let listening = false;      // we want it running
 let restarts = 0;
 let resultHandler = null;   // (event-ish) => void
 const events = [];          // every recognition result, for the JSON dump
+const latestByIdx = new Map(); // result index -> latest transcript (iOS keeps growing one result)
 
 function startRecognizer() {
   if (!SR) throw new Error('SpeechRecognition not supported');
@@ -223,9 +225,10 @@ function startRecognizer() {
     for (let i = e.resultIndex; i < e.results.length; i++) {
       const r = e.results[i];
       const alts = Array.from(r).map(a => ({ t: a.transcript, c: a.confidence }));
-      const item = { at: now, final: r.isFinal, alts, match: matchTranscript(alts[0].t) };
+      const item = { at: now, idx: i, final: r.isFinal, alts };
       events.push(item);
       if (resultHandler) resultHandler(item);
+      latestByIdx.set(i, alts[0].t);
     }
   };
   rec.onerror = e => log('recognizer error: ' + e.error + (e.message ? ' ' + e.message : ''), 'bad');
@@ -239,6 +242,53 @@ function startRecognizer() {
   listening = true;
   rec.start();
 }
+// Text added to result `idx` since `snapshot` was taken (word-level, tolerant of re-capitalisation).
+function newText(item, snapshot) {
+  const now = item.alts[0].t.trim().split(/\s+/).filter(Boolean);
+  const before = snapshot.has(item.idx) ? snapshot.get(item.idx).trim().split(/\s+/).filter(Boolean) : [];
+  return now.slice(before.length).join(' ');
+}
+
+// ---------- Voice onset (mic level) ----------
+let mic = null; // { stream, analyser, buf, floor }
+async function startMic() {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+  const ac = audio();
+  const src = ac.createMediaStreamSource(stream);
+  const analyser = ac.createAnalyser();
+  analyser.fftSize = 1024;
+  src.connect(analyser);
+  mic = { stream, analyser, buf: new Float32Array(analyser.fftSize), floor: 0 };
+  // Calibrate noise floor over ~600 ms.
+  const samples = [];
+  const t0 = performance.now();
+  while (performance.now() - t0 < 600) { samples.push(micLevel()); await sleep(20); }
+  samples.sort((a, b) => a - b);
+  mic.floor = samples[Math.floor(samples.length * 0.9)] || 0;
+  log(`mic noise floor ${mic.floor.toFixed(4)}`, 'muted');
+}
+function micLevel() {
+  mic.analyser.getFloatTimeDomainData(mic.buf);
+  let sum = 0;
+  for (const v of mic.buf) sum += v * v;
+  return Math.sqrt(sum / mic.buf.length);
+}
+function stopMic() {
+  if (mic) { mic.stream.getTracks().forEach(t => t.stop()); mic = null; }
+}
+// Polls the mic level from `from` until stop(); returns {onset, peak}.
+function watchOnset(from) {
+  const threshold = Math.max(mic.floor * 4, 0.01);
+  const res = { onset: null, peak: 0, threshold };
+  const id = setInterval(() => {
+    const lvl = micLevel();
+    res.peak = Math.max(res.peak, lvl);
+    if (res.onset === null && lvl > threshold) res.onset = performance.now();
+  }, 10);
+  res.stop = () => clearInterval(id);
+  return res;
+}
+
 function stopRecognizer() {
   listening = false;
   resultHandler = null;
@@ -277,8 +327,10 @@ function renderSummary() {
         const ts = r.trials.filter(t => t.mode === mode);
         const ok = ts.filter(t => t.matched === t.target);
         const lat = ok.map(t => t.latency);
+        const ons = ts.map(t => t.onset).filter(x => x !== null && x !== undefined);
         lines.push(`[${r.condition}] ${mode.padEnd(5)} ${ok.length}/${ts.length} = ${pct(ok.length, ts.length)}  ` +
-          `latency median ${median(lat)} ms, p90 ${p90(lat)} ms`);
+          `recog latency median ${median(lat)} ms, p90 ${p90(lat)} ms` +
+          (r.onset ? `  | voice onset median ${median(ons)} ms (${ons.length}/${ts.length} detected)` : ''));
       }
       const misses = r.trials.filter(t => t.matched !== t.target)
         .map(t => `${t.target}/${t.mode}→${t.matched ?? '∅'}("${t.heard}")`);
@@ -359,9 +411,15 @@ $('btnRecog').onclick = async () => {
   setRunning(true);
   restarts = 0;
   audio();
-  try { startRecognizer(); } catch (e) { log(e.message, 'bad'); setRunning(false); return; }
+  run.onset = $('useOnset').checked;
+  if (run.onset) {
+    try { await startMic(); run.micFloor = mic.floor; }
+    catch (e) { log('mic level failed: ' + e.message, 'bad'); run.onset = false; }
+  }
+  try { startRecognizer(); } catch (e) { log(e.message, 'bad'); stopMic(); setRunning(false); return; }
   await sleep(800);
 
+  let prevHeard = '';
   for (let i = 0; i < trials.length && running; i++) {
     const { ch, mode } = trials[i];
     const say = mode === 'nato' ? NATO[ch][0] : (PROMPT_PLAIN[ch] || ch);
@@ -370,33 +428,51 @@ $('btnRecog').onclick = async () => {
     await sleep(900);
 
     let gate = true;               // ignore results while our audio plays
-    let first = null, lastHeard = '';
+    let first = null, lastHeard = '', snapshot = null, end = 0;
+    const raw = [];
+    const interimIdx = new Set();
     resultHandler = item => {
       if (gate) return;
-      lastHeard = item.alts[0].t;
-      if (!first && item.match) first = item;
+      const fresh = newText(item, snapshot);
+      raw.push({ dt: Math.round(item.at - end), idx: item.idx, final: item.final, t: item.alts[0].t, fresh });
+      if (!item.final) interimIdx.add(item.idx);
+      if (!fresh) return;
+      // A final for an index we saw no interim for, repeating last trial's words, is a late leftover.
+      if (item.final && !interimIdx.has(item.idx) && normalize(fresh) === normalize(prevHeard)) return;
+      lastHeard = fresh;
+      const m = matchTranscript(fresh);
+      if (!first && m) first = { ...item, match: m, fresh };
     };
-    const { end } = await playChar(ch, wpm, hz);
+    const played = await playChar(ch, wpm, hz);
+    end = played.end;
+    snapshot = new Map(latestByIdx);
+    const onsetWatch = run.onset ? watchOnset(end) : null;
     gate = false;
     $('promptSub').textContent = `${i + 1}/${trials.length}  speak now`;
 
     const deadline = end + windowMs;
     while (running && !first && performance.now() < deadline) await sleep(20);
-    resultHandler = null;
+    if (onsetWatch) onsetWatch.stop();
 
     const t = { target: ch, mode, said: say, matched: first ? first.match : null,
-                heard: first ? first.alts[0].t : lastHeard,
+                heard: first ? first.fresh : lastHeard,
                 latency: first ? Math.round(first.at - end) : null,
-                final: first ? first.final : null };
+                onset: onsetWatch && onsetWatch.onset ? Math.round(onsetWatch.onset - end) : null,
+                peak: onsetWatch ? +onsetWatch.peak.toFixed(4) : null,
+                final: first ? first.final : null, raw };
+    prevHeard = t.heard;
     run.trials.push(t);
     const ok = t.matched === ch;
-    log(`${ch} (${mode}) heard "${t.heard}" → ${t.matched ?? '∅'} ${ok ? '✓ ' + t.latency + 'ms' : '✗'}`, ok ? 'ok' : 'bad');
+    log(`${ch} (${mode}) heard "${t.heard}" → ${t.matched ?? '∅'} ${ok ? '✓ ' + t.latency + 'ms' : '✗'}` +
+        (t.onset !== null ? ` (onset ${t.onset}ms)` : ''), ok ? 'ok' : 'bad');
     $('prompt').textContent = ok ? '✓' : '✗ ' + (t.matched ?? '—');
-    // Let the recognizer flush the utterance so it doesn't leak into the next trial.
+    // Keep collecting late results for this trial's raw log while the recogniser flushes.
     await sleep(700);
+    resultHandler = null;
   }
 
   stopRecognizer();
+  stopMic();
   run.restarts = restarts;
   runs.push(run); saveRuns();
   $('prompt').textContent = 'Done';
@@ -420,9 +496,10 @@ $('btnBleed').onclick = async () => {
   resultHandler = item => {
     if (!listenWindow) return;
     run.heardDuring++;
-    if (item.match) run.falseMatches++;
+    const m = matchTranscript(item.alts[0].t);
+    if (m) run.falseMatches++;
     run.heard.push(item.alts[0].t);
-    log(`bleed: "${item.alts[0].t}" → ${item.match ?? '∅'}`, item.match ? 'bad' : 'warn');
+    log(`bleed: "${item.alts[0].t}" → ${m ?? '∅'}`, m ? 'bad' : 'warn');
   };
   $('prompt').textContent = 'Stay silent…';
   for (let i = 0; i < n && running; i++) {
