@@ -98,6 +98,12 @@ export function createFakeDevice(options: FakeDeviceOptions = {}) {
       playChime: () => sound({ kind: 'chime' }),
       playBuzz: () => sound({ kind: 'buzz' }),
       speak: (text: string) => sound({ kind: 'speak', text }),
+      stop() {
+        if (!playing) return;
+        const { resolve } = playing;
+        playing = null;
+        resolve();
+      },
 
       /** Every sound started, in order. */
       get calls(): readonly SoundCall[] {

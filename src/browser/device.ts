@@ -1,7 +1,8 @@
-// Assembles the browser Device. Audio, recognizer, mic level, clock, random and storage are real so far;
-// wake lock is a placeholder filled in by a later ticket.
+// Assembles the browser Device. Every part is real: audio, recognizer, mic level, clock, random,
+// storage and wake lock.
 import type { Device } from '../core/device';
 import { createBrowserAudio } from './audio';
+import { createBrowserWakeLock } from './lifecycle';
 import { createBrowserMic } from './mic';
 import { createBrowserRecognizer } from './recognizer';
 
@@ -27,9 +28,6 @@ export function createBrowserDevice(): Device {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(doc));
       },
     },
-    wakeLock: {
-      acquire: async () => {},
-      release: async () => {},
-    },
+    wakeLock: createBrowserWakeLock(),
   };
 }

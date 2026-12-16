@@ -11,24 +11,45 @@ export interface EngineSettings {
   wpm: number;
   toneHz: number;
   groups: Group[];
+  /** Session length on the session clock (paused time doesn't count). */
+  sessionLengthMs: number;
 }
 
-export const DEFAULT_SETTINGS: EngineSettings = { wpm: 20, toneHz: 600, groups: ['letters'] };
+export const DEFAULT_SETTINGS: EngineSettings = {
+  wpm: 20,
+  toneHz: 600,
+  groups: ['letters'],
+  sessionLengthMs: 5 * 60_000,
+};
 
-/** "Ready…" pause before the first character. */
+/** "Ready…" pause before the first character and after each resume. */
 export const READY_MS = 1000;
 /** After a voice onset within the limit, how long the recognizer has to report a word naming a character. */
 export const GRACE_MS = 2500;
 /** Pause after feedback before the next character. */
 export const NEXT_TRIAL_DELAY_MS = 800;
 
-export type Phase = 'idle' | 'ready' | 'playing' | 'listening' | 'feedback';
+export type Phase = 'idle' | 'ready' | 'playing' | 'listening' | 'feedback' | 'paused' | 'summary';
+
+/** Phases in which the session is running (clock counting, mic on). */
+const RUNNING: readonly Phase[] = ['ready', 'playing', 'listening', 'feedback'];
+
+export interface Summary {
+  correct: number;
+  total: number;
+  startTimeLimitMs: number;
+  endTimeLimitMs: number;
+  /** Weakest characters, worst first. Empty until ticket 07. */
+  weakest: string[];
+}
 
 export interface ViewState {
   phase: Phase;
   timeLimitMs: number;
   /** The played character and whether it was answered correctly; set only once the trial is answered. */
   answer: Answer | null;
+  /** Set in the 'summary' phase. */
+  summary: Summary | null;
 }
 
 export interface Answer {
@@ -42,10 +63,19 @@ export interface Answer {
 }
 
 export interface SessionEngine {
-  /** Start a session. Call synchronously from the user's gesture (it unlocks audio and starts the recognizer). */
+  /**
+   * Start a session, or resume a paused one. Call synchronously from the user's gesture
+   * (it unlocks audio and starts the recognizer).
+   */
   play(): void;
-  /** End the session now. */
+  /** Pause: the current character is dropped unscored, the session clock stops, mic and recognizer go off. */
+  pause(): void;
+  /** End the session early and show the summary. */
   stop(): void;
+  /** The app went to the background or the screen turned off: pauses a running session. */
+  appBackgrounded(): void;
+  /** Leave the summary for Home. */
+  closeSummary(): void;
   getView(): ViewState;
   subscribe(listener: (view: ViewState) => void): Unsubscribe;
 }
@@ -58,13 +88,25 @@ export interface EngineOptions {
 
 export function createSessionEngine({ device, settings: partial, aliases = BUILTIN_ALIASES }: EngineOptions): SessionEngine {
   const settings: EngineSettings = { ...DEFAULT_SETTINGS, ...partial };
-  const { audio, recognizer, mic, clock, random } = device;
+  const { audio, recognizer, mic, clock, random, wakeLock } = device;
   const listeners = new Set<(view: ViewState) => void>();
   const tracker = new TranscriptTracker();
 
-  let view: ViewState = { phase: 'idle', timeLimitMs: loadSavedState(device.storage).timeLimitMs, answer: null };
-  // Bumped on stop, so callbacks from an earlier session (sounds, timers) do nothing.
+  let view: ViewState = {
+    phase: 'idle',
+    timeLimitMs: loadSavedState(device.storage).timeLimitMs,
+    answer: null,
+    summary: null,
+  };
+  // Bumped whenever the session stops running (pause, stop, end), so callbacks from
+  // before that (sounds, timers) do nothing.
   let session = 0;
+  // Session clock: running time before the current stretch, and when the current stretch began.
+  let elapsedBeforeMs = 0;
+  let runningSinceMs: number | null = null;
+  let correctCount = 0;
+  let totalCount = 0;
+  let startTimeLimitMs = view.timeLimitMs;
   let timer: TimerId | null = null;
   let target: string | null = null; // the character being listened for
   let toneEndMs = 0;
@@ -116,6 +158,8 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
     target = null;
     cancelTimer();
     tracker.closeTrial();
+    totalCount++;
+    if (correct) correctCount++;
     const responseMs = correct ? (onsetMs ?? clock.now()) - toneEndMs : null;
     const timeLimitMs = nextTimeLimit(view.timeLimitMs, correct);
     updateSavedState(device.storage, (state) => ({ ...state, timeLimitMs }));
@@ -128,7 +172,65 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
       await audio.speak(spokenAnswer(ch));
     }
     if (s !== session) return;
+    if (elapsedMs() >= settings.sessionLengthMs) {
+      halt();
+      showSummary();
+      return;
+    }
     schedule(NEXT_TRIAL_DELAY_MS, () => void startTrial());
+  }
+
+  function elapsedMs(): number {
+    return elapsedBeforeMs + (runningSinceMs === null ? 0 : clock.now() - runningSinceMs);
+  }
+
+  /** Start (or restart after a pause) running: devices on, "Ready…", then trials. */
+  function run() {
+    audio.prepare();
+    unsubscribe = [recognizer.onResult(onResults), mic.onVoiceOnset(onVoiceOnset)];
+    recognizer.start();
+    // Without a mic level meter, answers are timed by recognition instead of voice onset.
+    mic.start().catch(() => {});
+    void wakeLock.acquire().catch(() => {}); // best effort: the drill works without it
+    runningSinceMs = clock.now();
+    setView({ phase: 'ready', answer: null, summary: null });
+    schedule(READY_MS, () => void startTrial());
+  }
+
+  /** Stop running: drop the current trial unscored, silence everything, stop the clock. */
+  function halt() {
+    session++;
+    cancelTimer();
+    audio.stop();
+    target = null;
+    tracker.closeTrial();
+    for (const u of unsubscribe) u();
+    unsubscribe = [];
+    recognizer.stop();
+    mic.stop();
+    void wakeLock.release().catch(() => {});
+    elapsedBeforeMs = elapsedMs();
+    runningSinceMs = null;
+  }
+
+  function showSummary() {
+    setView({
+      phase: 'summary',
+      answer: null,
+      summary: {
+        correct: correctCount,
+        total: totalCount,
+        startTimeLimitMs,
+        endTimeLimitMs: view.timeLimitMs,
+        weakest: [],
+      },
+    });
+  }
+
+  function pause() {
+    if (!RUNNING.includes(view.phase)) return;
+    halt();
+    setView({ phase: 'paused', answer: null });
   }
 
   function onVoiceOnset(atMs: number) {
@@ -153,26 +255,25 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
 
   return {
     play() {
-      if (view.phase !== 'idle') return;
-      audio.prepare();
-      unsubscribe = [recognizer.onResult(onResults), mic.onVoiceOnset(onVoiceOnset)];
-      recognizer.start();
-      // Without a mic level meter, answers are timed by recognition instead of voice onset.
-      mic.start().catch(() => {});
-      setView({ phase: 'ready', answer: null });
-      schedule(READY_MS, () => void startTrial());
+      if (view.phase === 'idle') {
+        elapsedBeforeMs = 0;
+        correctCount = 0;
+        totalCount = 0;
+        startTimeLimitMs = view.timeLimitMs;
+        run();
+      } else if (view.phase === 'paused') {
+        run();
+      }
     },
+    pause,
+    appBackgrounded: pause,
     stop() {
-      if (view.phase === 'idle') return;
-      session++;
-      cancelTimer();
-      target = null;
-      tracker.closeTrial();
-      for (const u of unsubscribe) u();
-      unsubscribe = [];
-      recognizer.stop();
-      mic.stop();
-      setView({ phase: 'idle', answer: null });
+      if (RUNNING.includes(view.phase)) halt();
+      else if (view.phase !== 'paused') return;
+      showSummary();
+    },
+    closeSummary() {
+      if (view.phase === 'summary') setView({ phase: 'idle', summary: null });
     },
     getView: () => view,
     subscribe(listener) {
