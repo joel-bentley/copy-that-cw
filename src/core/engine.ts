@@ -2,6 +2,15 @@
 // Pure: no browser or React imports. The UI renders `getView()` and sends commands.
 import type { Device, MicError, RecognitionResult, RecognizerError, TimerId, Unsubscribe } from './device';
 import { BUILTIN_ALIASES, GROUPS, spokenAnswer, type AliasList, type Group } from './forms';
+import {
+  activeAliases,
+  addAlias,
+  aliasList,
+  aliasSuggestions,
+  removeAlias,
+  type AliasSuggestion,
+  type CharacterAliases,
+} from './aliases';
 import { matchAnswer } from './matcher';
 import { changeSettings, loadSavedState, resetProgress, updateSavedState, type SavedSettings } from './savedState';
 import { createScheduler } from './scheduler';
@@ -111,19 +120,28 @@ export interface SessionEngine {
   getView(): ViewState;
   /** Every character's stats, in table order, from the saved state (enabled or not). */
   characterStats(): CharacterReport[];
+  /** The accepted mishearings, grouped by character in table order. */
+  aliasList(): CharacterAliases[];
+  /** Heard words corrected to the same character at least twice that aren't accepted yet. */
+  aliasSuggestions(): AliasSuggestion[];
+  /** Accept a (suggested) word for a character from the next trial; ignored if the word already names a character. */
+  addAlias(character: string, word: string): void;
+  /** Stop accepting an alias, built-in or added, from the next trial. */
+  removeAlias(character: string, word: string): void;
   subscribe(listener: (view: ViewState) => void): Unsubscribe;
 }
 
 export interface EngineOptions {
   device: Device;
   settings?: Partial<EngineSettings>;
-  aliases?: AliasList;
+  /** The built-in alias list (from code); the learner's saved changes are applied to it. */
+  builtInAliases?: AliasList;
 }
 
 const isMicRefused = (e: unknown) =>
   typeof e === 'object' && e !== null && (e as Partial<MicError>).kind === 'not-allowed';
 
-export function createSessionEngine({ device, settings: partial, aliases = BUILTIN_ALIASES }: EngineOptions): SessionEngine {
+export function createSessionEngine({ device, settings: partial, builtInAliases = BUILTIN_ALIASES }: EngineOptions): SessionEngine {
   // Read from the saved settings at the start of each session; `partial` (tests) overrides them.
   let settings: EngineSettings = currentSettings();
   const { audio, recognizer, mic, clock, random, wakeLock } = device;
@@ -162,6 +180,7 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
   let startTimeLimitMs = view.timeLimitMs;
   let timer: TimerId | null = null;
   let target: string | null = null; // the character being listened for
+  let aliases: AliasList = builtInAliases; // the active list, re-read from the saved state each trial
   let toneEndMs = 0;
   let onsetMs: number | null = null; // voice onset in the current trial, if within the limit
   let unsubscribe: Unsubscribe[] = [];
@@ -198,6 +217,7 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
   async function startTrial() {
     const s = session;
     const ch = pickCharacter();
+    aliases = activeAliases(builtInAliases, loadSavedState(device.storage).aliases);
     closeIWasRightWindow();
     setView({ phase: 'playing', answer: null });
     await audio.playCharacter(ch, settings.wpm, settings.toneHz);
@@ -445,6 +465,23 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
     },
     getView: () => view,
     characterStats: () => characterReport(loadSavedState(device.storage).stats),
+    aliasList: () => aliasList(builtInAliases, loadSavedState(device.storage).aliases),
+    aliasSuggestions() {
+      const state = loadSavedState(device.storage);
+      return aliasSuggestions(state.iWasRightLog, activeAliases(builtInAliases, state.aliases));
+    },
+    addAlias(character, word) {
+      updateSavedState(device.storage, (state) => ({
+        ...state,
+        aliases: addAlias(builtInAliases, state.aliases, character, word),
+      }));
+    },
+    removeAlias(character, word) {
+      updateSavedState(device.storage, (state) => ({
+        ...state,
+        aliases: removeAlias(builtInAliases, state.aliases, character, word),
+      }));
+    },
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);

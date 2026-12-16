@@ -167,6 +167,7 @@ function SettingsScreen({ engine, onBack }: { engine: SessionEngine; onBack: () 
   const change = (c: Partial<SavedSettings>) => setSettings(engine.changeSettings(c));
   const toggleGroup = (g: Group, on: boolean) =>
     change({ groups: on ? [...settings.groups, g] : settings.groups.filter((x) => x !== g) });
+  const [revision, setRevision] = useState(0);
 
   return (
     <main className="settings">
@@ -215,17 +216,78 @@ function SettingsScreen({ engine, onBack }: { engine: SessionEngine; onBack: () 
         </fieldset>
       </section>
 
-      {/* Ticket 09: the alias list (by character, removable) and alias suggestions go here. */}
+      <MishearingList key={revision} engine={engine} />
 
       <section>
         <h2>Progress</h2>
-        <ResetProgress onReset={() => engine.resetProgress()} />
+        <ResetProgress
+          onReset={() => {
+            engine.resetProgress();
+            setRevision((r) => r + 1); // the "I was right" log is gone: refresh the suggestions
+          }}
+        />
       </section>
 
       <button className="play" onClick={onBack}>
         Back
       </button>
     </main>
+  );
+}
+
+/** Accepted mishearings by character (each removable) and suggestions from "I was right" corrections. */
+function MishearingList({ engine }: { engine: SessionEngine }) {
+  const read = () => ({ list: engine.aliasList(), suggestions: engine.aliasSuggestions() });
+  const [{ list, suggestions }, setState] = useState(read);
+  const act = (fn: () => void) => {
+    fn();
+    setState(read());
+  };
+
+  return (
+    <section className="aliases">
+      <h2>Accepted mishearings</h2>
+      <p className="aliases-note">Words the recognizer hears that count as the character.</p>
+      {suggestions.length > 0 && (
+        <ul className="alias-suggestions" aria-label="Suggestions">
+          {suggestions.map((s) => (
+            <li key={`${s.character} ${s.word}`}>
+              <span>
+                “{s.word}” → <strong>{s.character}</strong>, corrected {s.count} times
+              </span>
+              <button className="alias-add" onClick={() => act(() => engine.addAlias(s.character, s.word))}>
+                Add
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {list.length === 0 ? (
+        <p className="aliases-note">None.</p>
+      ) : (
+        <dl className="alias-list">
+          {list.map(({ character, aliases }) => (
+            <div key={character} className="alias-row">
+              <dt>{character}</dt>
+              <dd>
+                {aliases.map(({ word }) => (
+                  <span key={word} className="alias">
+                    {word}
+                    <button
+                      className="alias-remove"
+                      aria-label={`Remove “${word}” for ${character}`}
+                      onClick={() => act(() => engine.removeAlias(character, word))}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      )}
+    </section>
   );
 }
 

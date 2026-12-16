@@ -1340,3 +1340,144 @@ describe('session engine: reset progress', () => {
     expect(device.storage.doc).toMatchObject({ timeLimitMs: 1500, iWasRightLog: saved.iWasRightLog });
   });
 });
+
+describe('session engine: mishearing list', () => {
+  let index = 5000;
+  /** Play until `ch`, say `heard` (which names nothing), let it time out, then press "I was right". */
+  async function correctMishearing(device: FakeDevice, engine: ReturnType<typeof createSessionEngine>, ch: string, heard: string) {
+    await trialFor(device, ch);
+    device.recognizer.emit(index++, heard);
+    await device.clock.advance(engine.getView().timeLimitMs);
+    expect(engine.getView()).toMatchObject({ answer: { character: ch, correct: false }, iWasRightAvailable: true });
+    engine.iWasRight();
+  }
+
+  it('a heard word corrected to the same character twice is suggested, with its count', async () => {
+    const { device, engine } = setup({ sessionLengthMs: 3_600_000 });
+    engine.play();
+    await correctMishearing(device, engine, 'D', 'Meal');
+    await correctMishearing(device, engine, 'D', 'meal.');
+    await correctMishearing(device, engine, 'D', 'meal');
+    expect(engine.aliasSuggestions()).toEqual([{ word: 'meal', character: 'D', count: 3 }]);
+  });
+
+  it('a word corrected only once is not suggested, and silence is never suggested', async () => {
+    const { device, engine } = setup({ sessionLengthMs: 3_600_000 });
+    engine.play();
+    await correctMishearing(device, engine, 'D', 'meal');
+    for (let i = 0; i < 2; i++) {
+      await trialFor(device, 'K');
+      await device.clock.advance(engine.getView().timeLimitMs); // nothing heard
+      engine.iWasRight();
+    }
+    expect(engine.aliasSuggestions()).toEqual([]);
+  });
+
+  it('a word corrected to two different characters once each is not suggested', async () => {
+    const { device, engine } = setup({ sessionLengthMs: 3_600_000 });
+    engine.play();
+    await correctMishearing(device, engine, 'D', 'meal');
+    await correctMishearing(device, engine, 'K', 'meal');
+    expect(engine.aliasSuggestions()).toEqual([]);
+  });
+
+  it("a word that is another character's answer or alias is never suggested", async () => {
+    const saved = {
+      version: 1,
+      iWasRightLog: [
+        ...[1, 2, 3].map((atMs) => ({ heard: 'Zulu', character: 'V', atMs })), // V heard as Z
+        ...[4, 5].map((atMs) => ({ heard: 'sticks', character: 'S', atMs })), // built-in alias of 6
+        ...[6, 7].map((atMs) => ({ heard: 'meal', character: 'M', atMs })), // added alias of D
+      ],
+      aliases: { added: { D: ['meal'] }, removed: {} },
+    };
+    const engine = createSessionEngine({ device: createFakeDevice({ saved }) });
+    expect(engine.aliasSuggestions()).toEqual([]);
+  });
+
+  it('Add: the alias is accepted from the next trial and the suggestion goes away', async () => {
+    const { device, engine } = setup({ sessionLengthMs: 3_600_000 });
+    engine.play();
+    await correctMishearing(device, engine, 'D', 'meal');
+    await correctMishearing(device, engine, 'D', 'meal');
+    engine.addAlias('D', 'meal');
+    expect(engine.aliasSuggestions()).toEqual([]);
+    expect(engine.aliasList().find((c) => c.character === 'D')?.aliases).toEqual([
+      { word: 'deal', builtIn: true },
+      { word: 'meal', builtIn: false },
+    ]);
+
+    await trialFor(device, 'D');
+    device.recognizer.emit(index++, 'meal');
+    expect(engine.getView().answer).toMatchObject({ character: 'D', correct: true });
+
+    const reloaded = createSessionEngine({ device: createFakeDevice({ saved: device.storage.doc }) });
+    expect(reloaded.aliasList().find((c) => c.character === 'D')?.aliases).toContainEqual({ word: 'meal', builtIn: false });
+  });
+
+  it('Add ignores a word that already names another character', () => {
+    const device = createFakeDevice();
+    const engine = createSessionEngine({ device });
+    engine.addAlias('V', 'zulu');
+    engine.addAlias('S', 'sticks');
+    expect(engine.aliasList().find((c) => c.character === 'V' || c.character === 'S')).toBeUndefined();
+  });
+
+  it('Remove a built-in alias: it is no longer accepted, and only the removal is saved', async () => {
+    const { device, engine } = setup({ groups: ['numbers'], sessionLengthMs: 3_600_000 });
+    engine.removeAlias('6', 'sticks');
+    expect(engine.aliasList().find((c) => c.character === '6')).toBeUndefined();
+    expect(device.storage.doc).toMatchObject({ aliases: { added: {}, removed: { '6': ['sticks'] } } });
+
+    engine.play();
+    await trialFor(device, '6');
+    device.recognizer.emit(index++, 'sticks');
+    await device.clock.advance(engine.getView().timeLimitMs);
+    expect(engine.getView().answer).toMatchObject({ character: '6', correct: false });
+  });
+
+  it('Remove an added alias: it is no longer accepted', async () => {
+    const saved = { version: 1, aliases: { added: { D: ['meal'] }, removed: {} } };
+    const device = createFakeDevice({ saved });
+    const engine = createSessionEngine({ device, settings: { sessionLengthMs: 3_600_000 } });
+    engine.removeAlias('D', 'meal');
+    expect(device.storage.doc).toMatchObject({ aliases: { added: {}, removed: {} } });
+    engine.play();
+    await trialFor(device, 'D');
+    device.recognizer.emit(index++, 'meal');
+    await device.clock.advance(engine.getView().timeLimitMs);
+    expect(engine.getView().answer).toMatchObject({ character: 'D', correct: false });
+  });
+
+  it('a removal during a session applies from the next trial', async () => {
+    const { device, engine } = setup({ groups: ['numbers'], sessionLengthMs: 3_600_000 });
+    engine.play();
+    await trialFor(device, '6');
+    engine.removeAlias('6', 'sticks');
+    device.recognizer.emit(index++, 'sticks'); // this trial still uses the list it started with
+    expect(engine.getView().answer).toMatchObject({ character: '6', correct: true });
+  });
+
+  it('lists the accepted mishearings by character in table order', () => {
+    const engine = createSessionEngine({ device: createFakeDevice() });
+    expect(engine.aliasList().map((c) => c.character)).toEqual(['D', 'T', '4', '5', '6', '7', '9', '/']);
+    expect(engine.aliasList().find((c) => c.character === '5')?.aliases).toEqual([
+      { word: 'fist', builtIn: true },
+      { word: 'feist', builtIn: true },
+      { word: 'ice', builtIn: true },
+    ]);
+  });
+
+  it("a built-in alias shipped in a later update shows up without undoing the learner's removals", () => {
+    const device = createFakeDevice();
+    createSessionEngine({ device, builtInAliases: { '5': ['fist', 'ice'] } }).removeAlias('5', 'ice');
+
+    const updated = createSessionEngine({
+      device: createFakeDevice({ saved: device.storage.doc }),
+      builtInAliases: { '5': ['fist', 'ice', 'fifes'] },
+    });
+    expect(updated.aliasList()).toEqual([
+      { character: '5', aliases: [{ word: 'fist', builtIn: true }, { word: 'fifes', builtIn: true }] },
+    ]);
+  });
+});

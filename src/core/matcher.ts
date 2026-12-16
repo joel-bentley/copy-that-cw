@@ -12,7 +12,7 @@ export type MatchResult =
  * "Um, Delta" → "um delta"), split hyphens ("X-ray" → "x ray"). A bare symbol ("?", "/")
  * is kept as its own word.
  */
-function normalize(s: string): string {
+export function normalize(s: string): string {
   return s
     .toLowerCase()
     .replace(/([a-z0-9])[.,!?;:]+(?=\s|$)/g, '$1')
@@ -48,6 +48,12 @@ function lookupFor(aliases: AliasList): Map<string, string> {
     lookups.set(aliases, lookup);
   }
   return lookup;
+}
+
+/** Every character the (whole) text is an answer form or alias of, in table order. */
+export function charactersNamedBy(text: string, aliases: AliasList): string[] {
+  const n = normalize(text);
+  return n ? ALL_CHARACTERS.filter((ch) => formsOf(ch, aliases).has(n)) : [];
 }
 
 /**
