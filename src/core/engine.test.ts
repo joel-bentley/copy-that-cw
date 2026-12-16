@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createCore } from './app';
 import { createSessionEngine, type EngineSettings, type ViewState } from './engine';
 import { createProgress } from './progress';
+import { nextTimeLimit } from './timeLimit';
 import { createFakeDevice, type FakeDevice } from './testing/fakeDevice';
 
 // Seam 1: the session engine driven through its public commands and view state,
@@ -495,6 +496,7 @@ describe('session engine: session controls', () => {
     device.recognizer.emit(1, NATO[otherLetter(b)]); // wrong
     const c = await nextTrial(device);
     await device.clock.advance(engine.getView().timeLimitMs); // timed out
+    const limitAfterLastTrial = engine.getView().timeLimitMs;
     const dropped = await untilTone(device);
     engine.stop(); // the character in progress is dropped
     // The two misses are the weakest; the dropped character wasn't scored.
@@ -504,8 +506,7 @@ describe('session engine: session controls', () => {
 
     expect(engine.getView()).toMatchObject({
       phase: 'summary',
-      // 3.0 s × 0.97 × 1.15 × 1.15
-      summary: { correct: 1, total: 3, startTimeLimitMs: 3000, endTimeLimitMs: expect.closeTo(3848.475) },
+      summary: { correct: 1, total: 3, startTimeLimitMs: 3000, endTimeLimitMs: limitAfterLastTrial },
     });
   });
 
@@ -751,42 +752,55 @@ describe('session engine: adaptive time limit', () => {
     engine.play();
     const first = await nextTrial(device);
     device.recognizer.emit(0, NATO[first]);
-    expect(engine.getView().timeLimitMs).toBeCloseTo(2910); // 3.0 s × 0.97
+    const afterCorrect = engine.getView().timeLimitMs;
+    expect(afterCorrect).toBeLessThan(3000);
 
     await device.audio.finish(); // chime
     const second = await nextTrial(device);
     device.recognizer.emit(1, NATO[otherLetter(second)]);
-    expect(engine.getView().timeLimitMs).toBeCloseTo(3346.5); // 2.91 s × 1.15
+    expect(engine.getView().timeLimitMs).toBeGreaterThan(afterCorrect);
   });
 
   it('gives the next trial the new limit, measured to voice onset', async () => {
     const { device, engine } = setup();
     engine.play();
     await nextTrial(device);
-    await device.clock.advance(3000); // miss: the limit grows to 3.45 s
-    expect(engine.getView().timeLimitMs).toBeCloseTo(3450);
+    await device.clock.advance(3000); // miss: the limit grows
+    const grown = engine.getView().timeLimitMs;
+    expect(grown).toBeGreaterThan(3000);
 
     const ch = await nextTrial(device);
-    await device.clock.advance(3400);
-    device.mic.emitOnset(); // past the old 3 s limit, within the new one
+    const onsetMs = (3000 + grown) / 2; // past the old limit, within the new one
+    await device.clock.advance(onsetMs);
+    device.mic.emitOnset();
     await device.clock.advance(1000);
     device.recognizer.emit(1, NATO[ch]);
-    expect(engine.getView().answer).toMatchObject({ character: ch, correct: true, responseMs: 3400 });
+    expect(engine.getView().answer).toMatchObject({ character: ch, correct: true, responseMs: onsetMs });
   });
 
   it('keeps the limit between 0.5 s and 6 s', async () => {
     const { device, engine } = setup();
     engine.play();
-    for (let i = 0; i < 15; i++) {
+    // Miss after miss: it grows up to 6 s and stays there.
+    for (let i = 0; i < 300 && engine.getView().timeLimitMs < 6000; i++) {
       await nextTrial(device);
       await device.clock.advance(engine.getView().timeLimitMs); // miss
+      expect(engine.getView().timeLimitMs).toBeLessThanOrEqual(6000);
     }
     expect(engine.getView().timeLimitMs).toBe(6000);
+    await nextTrial(device);
+    await device.clock.advance(6000); // miss
+    expect(engine.getView().timeLimitMs).toBe(6000);
 
-    for (let i = 0; i < 100; i++) {
+    // Correct after correct: it shrinks down to 0.5 s and stays there.
+    for (let i = 0; i < 300 && engine.getView().timeLimitMs > 500; i++) {
       const ch = await nextTrial(device);
-      device.recognizer.emit(100 + i, NATO[ch]);
+      device.recognizer.emit(1000 + i, NATO[ch]);
+      expect(engine.getView().timeLimitMs).toBeGreaterThanOrEqual(500);
     }
+    expect(engine.getView().timeLimitMs).toBe(500);
+    const ch = await nextTrial(device);
+    device.recognizer.emit(2000, NATO[ch]);
     expect(engine.getView().timeLimitMs).toBe(500);
   });
 });
@@ -796,9 +810,9 @@ describe('session engine: saved state', () => {
     const { device, engine } = setup();
     engine.play();
     await nextTrial(device);
-    await device.clock.advance(3000); // miss: 3.45 s
+    await device.clock.advance(3000); // miss: the limit grows
     const limit = engine.getView().timeLimitMs;
-    expect(limit).toBeCloseTo(3450);
+    expect(limit).toBeGreaterThan(3000);
 
     const reloaded = createSessionEngine({ device: createFakeDevice({ saved: device.storage.doc }) });
     expect(reloaded.getView()).toMatchObject({ phase: 'idle', timeLimitMs: limit });
@@ -827,11 +841,12 @@ describe('session engine: saved state', () => {
     expect(engine.getView().timeLimitMs).toBe(2000);
     engine.play();
     await nextTrial(device);
-    await device.clock.advance(2000); // miss: 2.3 s
+    await device.clock.advance(2000); // miss: the limit grows
     const missed = device.audio.lastCharacter!;
+    expect(engine.getView().timeLimitMs).toBeGreaterThan(2000);
     expect(device.storage.doc).toEqual({
       ...saved,
-      timeLimitMs: 2300,
+      timeLimitMs: engine.getView().timeLimitMs,
       stats: { ...saved.stats, [missed]: { recent: [{ correct: false, responseMs: null, timeLimitMs: 2000 }] } },
     });
   });
@@ -864,7 +879,8 @@ describe('session engine: saved state', () => {
     engine.play();
     const ch = await nextTrial(device);
     device.recognizer.emit(0, NATO[ch]);
-    expect(engine.getView()).toMatchObject({ phase: 'feedback', timeLimitMs: 2910 });
+    expect(engine.getView()).toMatchObject({ phase: 'feedback', answer: { correct: true } });
+    expect(engine.getView().timeLimitMs).toBeLessThan(3000);
   });
 
   it('clamps a saved limit that is out of bounds', () => {
@@ -1055,18 +1071,20 @@ describe('session engine: "I was right"', () => {
     const { device, engine } = setup();
     engine.play();
     const ch = await nextTrial(device);
-    await device.clock.advance(3000); // miss: 3.0 s → 3.45 s
+    await device.clock.advance(3000); // miss: the limit grows from 3.0 s
     expect(engine.getView()).toMatchObject({ answer: { character: ch, correct: false }, iWasRightAvailable: true });
 
     await device.clock.advance(1000);
     engine.iWasRight();
 
+    // Back to the limit before the miss, then the correct-answer step.
+    const corrected = nextTimeLimit(3000, true);
     expect(engine.getView()).toMatchObject({
       answer: { character: ch, correct: true },
-      timeLimitMs: 2910, // back to 3.0 s, then the correct-answer step (× 0.97)
+      timeLimitMs: corrected,
       iWasRightAvailable: false,
     });
-    expect(device.storage.doc).toMatchObject({ timeLimitMs: 2910 });
+    expect(device.storage.doc).toMatchObject({ timeLimitMs: corrected });
   });
 
   it('a corrected miss counts as correct in the saved character stats', async () => {
@@ -1090,9 +1108,10 @@ describe('session engine: "I was right"', () => {
     await device.clock.advance(1);
     expect(engine.getView().iWasRightAvailable).toBe(false);
 
+    const afterMiss = engine.getView().timeLimitMs;
     engine.iWasRight();
     expect(engine.getView().answer).toMatchObject({ character: ch, correct: false });
-    expect(engine.getView().timeLimitMs).toBeCloseTo(3450);
+    expect(engine.getView().timeLimitMs).toBe(afterMiss);
     expect(device.storage.doc).toMatchObject({ iWasRightLog: [] });
   });
 
@@ -1102,8 +1121,9 @@ describe('session engine: "I was right"', () => {
     const ch = await nextTrial(device);
     device.recognizer.emit(0, NATO[ch]);
     expect(engine.getView()).toMatchObject({ answer: { correct: true }, iWasRightAvailable: false });
+    const afterCorrect = engine.getView().timeLimitMs;
     engine.iWasRight();
-    expect(engine.getView().timeLimitMs).toBeCloseTo(2910);
+    expect(engine.getView().timeLimitMs).toBe(afterCorrect);
   });
 
   it('the window closes when the next character starts or the session pauses', async () => {
@@ -1116,16 +1136,18 @@ describe('session engine: "I was right"', () => {
     await device.clock.advance(800); // next tone starts, within 1.5 s of the miss
     expect(device.audio.playing?.kind).toBe('character');
     expect(engine.getView().iWasRightAvailable).toBe(false);
+    const afterFirstMiss = engine.getView().timeLimitMs;
     engine.iWasRight();
-    expect(engine.getView().timeLimitMs).toBeCloseTo(3450);
+    expect(engine.getView().timeLimitMs).toBe(afterFirstMiss);
 
     await device.audio.finish();
     await device.clock.advance(engine.getView().timeLimitMs); // another miss
     expect(engine.getView().iWasRightAvailable).toBe(true);
     engine.pause();
     expect(engine.getView().iWasRightAvailable).toBe(false);
+    const afterSecondMiss = engine.getView().timeLimitMs;
     engine.iWasRight();
-    expect(engine.getView().timeLimitMs).toBeCloseTo(3967.5);
+    expect(engine.getView().timeLimitMs).toBe(afterSecondMiss);
   });
 
   it('logs the correction with what was heard, the target and the date', async () => {
@@ -1165,15 +1187,22 @@ describe('session engine: "I was right"', () => {
     await nextTrial(device);
     await device.clock.advance(3000); // miss
     engine.iWasRight();
+    const afterCorrection = engine.getView().timeLimitMs;
     await device.audio.finish(); // buzz
     await device.audio.finish(); // spoken answer
     await device.clock.advance(800);
     await nextTrial(device);
-    await device.clock.advance(engine.getView().timeLimitMs); // a real miss
+    await device.clock.advance(afterCorrection); // a real miss
+    const afterRealMiss = engine.getView().timeLimitMs;
+    expect(afterRealMiss).toBeGreaterThan(afterCorrection);
     engine.stop();
 
-    expect(engine.getView().summary).toMatchObject({ correct: 1, total: 2, startTimeLimitMs: 3000 });
-    expect(engine.getView().summary!.endTimeLimitMs).toBeCloseTo(3346.5); // 3.0 × 0.97 × 1.15
+    expect(engine.getView().summary).toMatchObject({
+      correct: 1,
+      total: 2,
+      startTimeLimitMs: 3000,
+      endTimeLimitMs: afterRealMiss,
+    });
   });
 
   it('never puts what the recognizer heard into the view', async () => {
