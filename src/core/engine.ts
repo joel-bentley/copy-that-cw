@@ -4,6 +4,8 @@ import type { Device, RecognitionResult, TimerId, Unsubscribe } from './device';
 import { BUILTIN_ALIASES, GROUPS, spokenAnswer, type AliasList, type Group } from './forms';
 import { matchAnswer } from './matcher';
 import { loadSavedState, updateSavedState } from './savedState';
+import { createScheduler } from './scheduler';
+import { characterReport, recordOutcome, strength, weakestCharacters, type CharacterReport } from './stats';
 import { nextTimeLimit } from './timeLimit';
 import { TranscriptTracker } from './transcript';
 
@@ -39,7 +41,7 @@ export interface Summary {
   total: number;
   startTimeLimitMs: number;
   endTimeLimitMs: number;
-  /** Weakest characters, worst first. Empty until ticket 07. */
+  /** Up to 3 weakest tried characters among the enabled groups, weakest first. */
   weakest: string[];
 }
 
@@ -77,6 +79,8 @@ export interface SessionEngine {
   /** Leave the summary for Home. */
   closeSummary(): void;
   getView(): ViewState;
+  /** Every character's stats, in table order, from the saved state (enabled or not). */
+  characterStats(): CharacterReport[];
   subscribe(listener: (view: ViewState) => void): Unsubscribe;
 }
 
@@ -91,6 +95,7 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
   const { audio, recognizer, mic, clock, random, wakeLock } = device;
   const listeners = new Set<(view: ViewState) => void>();
   const tracker = new TranscriptTracker();
+  const scheduler = createScheduler(random);
 
   let view: ViewState = {
     phase: 'idle',
@@ -131,9 +136,11 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
     timer = null;
   }
 
+  const enabledCharacters = (): string[] => settings.groups.flatMap((g) => GROUPS[g]);
+
   function pickCharacter(): string {
-    const pool = settings.groups.flatMap((g) => GROUPS[g]);
-    return pool[Math.floor(random.next() * pool.length)];
+    const { stats } = loadSavedState(device.storage);
+    return scheduler.pick(enabledCharacters(), (ch) => strength(stats[ch]));
   }
 
   async function startTrial() {
@@ -160,9 +167,15 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
     tracker.closeTrial();
     totalCount++;
     if (correct) correctCount++;
+    else scheduler.missed(ch);
     const responseMs = correct ? (onsetMs ?? clock.now()) - toneEndMs : null;
     const timeLimitMs = nextTimeLimit(view.timeLimitMs, correct);
-    updateSavedState(device.storage, (state) => ({ ...state, timeLimitMs }));
+    const outcome = { correct, responseMs, timeLimitMs: view.timeLimitMs };
+    updateSavedState(device.storage, (state) => ({
+      ...state,
+      timeLimitMs,
+      stats: recordOutcome(state.stats, ch, outcome),
+    }));
     setView({ phase: 'feedback', answer: { character: ch, correct, responseMs }, timeLimitMs });
     if (correct) {
       await audio.playChime();
@@ -222,7 +235,7 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
         total: totalCount,
         startTimeLimitMs,
         endTimeLimitMs: view.timeLimitMs,
-        weakest: [],
+        weakest: weakestCharacters(loadSavedState(device.storage).stats, enabledCharacters(), 3),
       },
     });
   }
@@ -260,6 +273,7 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
         correctCount = 0;
         totalCount = 0;
         startTimeLimitMs = view.timeLimitMs;
+        scheduler.reset();
         run();
       } else if (view.phase === 'paused') {
         run();
@@ -276,6 +290,7 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
       if (view.phase === 'summary') setView({ phase: 'idle', summary: null });
     },
     getView: () => view,
+    characterStats: () => characterReport(loadSavedState(device.storage).stats),
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);

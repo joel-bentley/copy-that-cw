@@ -16,10 +16,13 @@ export interface SavedSettings {
   groups: Group[];
 }
 
-/** One scored trial for a character (ticket 07 adds derived strength inputs alongside). */
+/** One scored trial for a character. */
 export interface Outcome {
   correct: boolean;
+  /** Correct answers: ms from tone end to answer. Null for a miss. */
   responseMs: number | null;
+  /** The time limit the trial was played under, so strength can judge a correct answer's speed. */
+  timeLimitMs?: number;
 }
 
 export interface CharacterStats {
@@ -140,6 +143,9 @@ function parseAliasList(raw: unknown): AliasList {
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isNumber = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const isOutcome = (v: unknown): v is Outcome =>
-  isObject(v) && typeof v.correct === 'boolean' && (v.responseMs === null || isNumber(v.responseMs));
+  isObject(v) &&
+  typeof v.correct === 'boolean' &&
+  (v.responseMs === null || isNumber(v.responseMs)) &&
+  (v.timeLimitMs === undefined || isNumber(v.timeLimitMs));
 const isLogEntry = (v: unknown): v is IWasRightEntry =>
   isObject(v) && typeof v.heard === 'string' && typeof v.character === 'string' && isNumber(v.atMs);

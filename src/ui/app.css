@@ -93,3 +93,59 @@ body {
   margin: 0;
   font-variant-numeric: tabular-nums;
 }
+.links {
+  display: flex;
+  gap: 1.5rem;
+}
+.link {
+  font-size: 1.1rem;
+  background: none;
+  border: none;
+  color: #2563eb;
+  text-decoration: underline;
+  padding: 0.5rem;
+}
+.stats {
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1.5rem;
+  padding: 1.5rem 1rem;
+  box-sizing: border-box;
+}
+.stats h1 {
+  margin: 0;
+}
+.stats-grid {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  max-width: 32rem;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(4.5rem, 1fr));
+  gap: 0.4rem;
+}
+.cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 0.4rem 0.2rem;
+  border-radius: 0.5rem;
+  color: white;
+  font-variant-numeric: tabular-nums;
+}
+.cell.untried {
+  color: inherit;
+  opacity: 0.45;
+  border: 1px dashed currentColor;
+}
+.cell-char {
+  font-size: 1.6rem;
+  font-weight: 700;
+  line-height: 1.2;
+}
+.cell-detail {
+  font-size: 0.75rem;
+}

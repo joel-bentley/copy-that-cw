@@ -2,6 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import { onAppBackgrounded } from '../browser/lifecycle';
 import type { Device } from '../core/device';
 import { createSessionEngine, type SessionEngine, type Summary, type ViewState } from '../core/engine';
+import type { CharacterReport } from '../core/stats';
 
 const seconds = (ms: number) => (ms / 1000).toFixed(1) + ' s';
 
@@ -9,7 +10,11 @@ export function App({ device }: { device: Device }) {
   const [engine] = useState<SessionEngine>(() => createSessionEngine({ device }));
   const view = useSyncExternalStore(engine.subscribe, engine.getView);
   useEffect(() => onAppBackgrounded(() => engine.appBackgrounded()), [engine]);
+  const [screen, setScreen] = useState<'home' | 'stats'>('home');
 
+  if (view.phase === 'idle' && screen === 'stats') {
+    return <StatsScreen stats={engine.characterStats()} onBack={() => setScreen('home')} />;
+  }
   if (view.phase === 'idle') {
     return (
       <main className="home">
@@ -18,6 +23,11 @@ export function App({ device }: { device: Device }) {
           Play
         </button>
         <p className="limit">Time limit {seconds(view.timeLimitMs)}</p>
+        <nav className="links">
+          <button className="link" onClick={() => setScreen('stats')}>
+            Stats
+          </button>
+        </nav>
       </main>
     );
   }
@@ -83,10 +93,36 @@ function SummaryScreen({ summary, onDone }: { summary: Summary; onDone: () => vo
       <p className="limit">
         Time limit {seconds(summary.startTimeLimitMs)} → {seconds(summary.endTimeLimitMs)}
       </p>
-      {/* Weakest characters: filled in by ticket 07. */}
       {summary.weakest.length > 0 && <p className="weakest">Weakest: {summary.weakest.join(' ')}</p>}
       <button className="play" onClick={onDone}>
         Done
+      </button>
+    </main>
+  );
+}
+
+/** Red (weak) through amber to green (strong). */
+const strengthColor = (strength: number) => `hsl(${Math.round(strength * 120)} 70% 42%)`;
+
+function StatsScreen({ stats, onBack }: { stats: CharacterReport[]; onBack: () => void }) {
+  return (
+    <main className="stats">
+      <h1>Stats</h1>
+      <ul className="stats-grid">
+        {stats.map((s) => (
+          <li
+            key={s.character}
+            className={s.tried ? 'cell' : 'cell untried'}
+            style={s.strength === null ? undefined : { background: strengthColor(s.strength) }}
+          >
+            <span className="cell-char">{s.character}</span>
+            <span className="cell-detail">{s.accuracy === null ? '—' : `${Math.round(s.accuracy * 100)}%`}</span>
+            <span className="cell-detail">{s.averageResponseMs === null ? '—' : seconds(s.averageResponseMs)}</span>
+          </li>
+        ))}
+      </ul>
+      <button className="play" onClick={onBack}>
+        Back
       </button>
     </main>
   );
