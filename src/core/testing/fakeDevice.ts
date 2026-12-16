@@ -3,6 +3,7 @@
 // source and in-memory storage. Pure TypeScript: no browser APIs.
 import type {
   Device,
+  MicError,
   RecognitionResult,
   RecognizerError,
   TimerId,
@@ -49,8 +50,12 @@ export interface FakeDeviceOptions {
   seed?: number;
   /** Initial stored state (what storage.load() returns). */
   saved?: unknown;
-  /** mic.start() rejects, as if the mic were refused or missing. */
-  micFails?: boolean;
+  /** What clock.wallMs() returns at fake time 0 (it then moves with clock.now()). */
+  wallClockStartMs?: number;
+  /** mic.start() rejects: `true` as if the mic were missing or broken, 'not-allowed' as if refused. */
+  micFails?: boolean | 'not-allowed';
+  /** recognizer.start() emits this error at once instead of starting (e.g. no speech recognition). */
+  recognizerFails?: RecognizerError;
 }
 
 export function createFakeDevice(options: FakeDeviceOptions = {}) {
@@ -136,8 +141,12 @@ export function createFakeDevice(options: FakeDeviceOptions = {}) {
     recognizer: {
       start() {
         if (recognizerRunning) throw new Error('fake recognizer: already started');
-        recognizerRunning = true;
         recognizerStarts++;
+        if (options.recognizerFails) {
+          errors.emit(options.recognizerFails);
+          return;
+        }
+        recognizerRunning = true;
       },
       stop() {
         recognizerRunning = false;
@@ -169,7 +178,8 @@ export function createFakeDevice(options: FakeDeviceOptions = {}) {
     },
     mic: {
       start() {
-        if (options.micFails) return Promise.reject(new Error('fake mic: refused'));
+        if (options.micFails === 'not-allowed') return Promise.reject({ kind: 'not-allowed' } satisfies MicError);
+        if (options.micFails) return Promise.reject(new Error('fake mic: unavailable'));
         micRunning = true;
         return Promise.resolve();
       },
@@ -195,6 +205,7 @@ export function createFakeDevice(options: FakeDeviceOptions = {}) {
     },
     clock: {
       now: () => now,
+      wallMs: () => (options.wallClockStartMs ?? 0) + now,
       setTimeout(cb: () => void, ms: number): TimerId {
         const id = nextId++;
         timers.set(id, { at: now + Math.max(0, ms), cb });

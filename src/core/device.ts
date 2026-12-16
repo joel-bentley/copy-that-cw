@@ -46,10 +46,13 @@ export interface Recognizer {
   onError(listener: (error: RecognizerError) => void): Unsubscribe;
 }
 
+export type MicError = { kind: 'not-allowed' };
+
 export interface MicLevel {
   /**
    * Open the mic and calibrate the noise floor. Call from a user gesture (it may ask for
-   * permission). Rejects if the mic is unavailable or refused.
+   * permission). Rejects if the mic is unavailable or refused: with a `MicError` of kind
+   * 'not-allowed' when permission was refused; anything else means the mic is unavailable.
    */
   start(): Promise<void>;
   /** Close the mic. */
@@ -69,6 +72,8 @@ export type TimerId = number;
 export interface Clock {
   /** Milliseconds on a monotonic timeline. */
   now(): number;
+  /** Wall-clock time (ms since the Unix epoch), for timestamps that are saved. */
+  wallMs(): number;
   setTimeout(callback: () => void, ms: number): TimerId;
   clearTimeout(id: TimerId): void;
 }

@@ -32,10 +32,25 @@ export class TranscriptTracker {
     this.open = true;
   }
 
+  /** The latest new text heard in the current (or just closed) trial; '' if none. */
+  get heard(): string {
+    return this.heardThisTrial;
+  }
+
   /** The trial is over (or the app is about to make sound): stop counting. */
   closeTrial(): void {
     if (this.open) this.heardLastTrial = this.heardThisTrial;
     this.open = false;
+  }
+
+  /**
+   * The recognizer restarted: its new session numbers results from 0 again, so forget the old
+   * transcripts. Anything the new session hears is new speech.
+   */
+  recognizerRestarted(): void {
+    this.latest.clear();
+    this.snapshot.clear();
+    this.interim.clear();
   }
 
   /** Record a result; returns the text it adds since the tone ended ('' if none or ignored). */

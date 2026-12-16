@@ -1,11 +1,11 @@
 // The session engine: the drill loop and trial state machine, built against the device port.
 // Pure: no browser or React imports. The UI renders `getView()` and sends commands.
-import type { Device, RecognitionResult, TimerId, Unsubscribe } from './device';
+import type { Device, MicError, RecognitionResult, RecognizerError, TimerId, Unsubscribe } from './device';
 import { BUILTIN_ALIASES, GROUPS, spokenAnswer, type AliasList, type Group } from './forms';
 import { matchAnswer } from './matcher';
 import { loadSavedState, updateSavedState } from './savedState';
 import { createScheduler } from './scheduler';
-import { characterReport, recordOutcome, strength, weakestCharacters, type CharacterReport } from './stats';
+import { amendLastOutcome, characterReport, recordOutcome, strength, weakestCharacters, type CharacterReport } from './stats';
 import { nextTimeLimit } from './timeLimit';
 import { TranscriptTracker } from './transcript';
 
@@ -28,6 +28,10 @@ export const DEFAULT_SETTINGS: EngineSettings = {
 export const READY_MS = 1000;
 /** After a voice onset within the limit, how long the recognizer has to report a word naming a character. */
 export const GRACE_MS = 2500;
+/** How long the "I was right" button shows after a miss. */
+export const I_WAS_RIGHT_MS = 1500;
+/** The recognizer ending this many times in a row (no result in between) pauses the session. */
+export const MAX_RECOGNIZER_FAILURES = 3;
 /** Pause after feedback before the next character. */
 export const NEXT_TRIAL_DELAY_MS = 800;
 
@@ -45,13 +49,25 @@ export interface Summary {
   weakest: string[];
 }
 
+/**
+ * Why the session couldn't start or had to pause; the UI shows a matching message.
+ * - 'recognizer-stopped': the recognizer kept failing (check the connection, then Play).
+ * - 'speech-unavailable': no speech recognition (e.g. Dictation is off on iOS).
+ * - 'mic-denied': microphone (or speech recognition) permission was refused.
+ */
+export type Problem = 'recognizer-stopped' | 'speech-unavailable' | 'mic-denied';
+
 export interface ViewState {
   phase: Phase;
+  /** Set when the session stopped (or never started) because of a device problem; cleared by play(). */
+  problem: Problem | null;
   timeLimitMs: number;
   /** The played character and whether it was answered correctly; set only once the trial is answered. */
   answer: Answer | null;
   /** Set in the 'summary' phase. */
   summary: Summary | null;
+  /** True for about 1.5 s after a miss: the "I was right" button shows. */
+  iWasRightAvailable: boolean;
 }
 
 export interface Answer {
@@ -78,6 +94,8 @@ export interface SessionEngine {
   appBackgrounded(): void;
   /** Leave the summary for Home. */
   closeSummary(): void;
+  /** Overturn the last miss (only while `iWasRightAvailable`): it becomes correct and its limit change is undone. */
+  iWasRight(): void;
   getView(): ViewState;
   /** Every character's stats, in table order, from the saved state (enabled or not). */
   characterStats(): CharacterReport[];
@@ -90,6 +108,9 @@ export interface EngineOptions {
   aliases?: AliasList;
 }
 
+const isMicRefused = (e: unknown) =>
+  typeof e === 'object' && e !== null && (e as Partial<MicError>).kind === 'not-allowed';
+
 export function createSessionEngine({ device, settings: partial, aliases = BUILTIN_ALIASES }: EngineOptions): SessionEngine {
   const settings: EngineSettings = { ...DEFAULT_SETTINGS, ...partial };
   const { audio, recognizer, mic, clock, random, wakeLock } = device;
@@ -99,9 +120,11 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
 
   let view: ViewState = {
     phase: 'idle',
+    problem: null,
     timeLimitMs: loadSavedState(device.storage).timeLimitMs,
     answer: null,
     summary: null,
+    iWasRightAvailable: false,
   };
   // Bumped whenever the session stops running (pause, stop, end), so callbacks from
   // before that (sounds, timers) do nothing.
@@ -117,6 +140,10 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
   let toneEndMs = 0;
   let onsetMs: number | null = null; // voice onset in the current trial, if within the limit
   let unsubscribe: Unsubscribe[] = [];
+  // The miss that "I was right" can overturn, while its window is open.
+  let overturnable: { limitBeforeMs: number; heard: string } | null = null;
+  let iWasRightTimer: TimerId | null = null;
+  let recognizerFailures = 0; // recognizer ends since the last result
 
   function setView(patch: Partial<ViewState>) {
     view = { ...view, ...patch };
@@ -146,6 +173,7 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
   async function startTrial() {
     const s = session;
     const ch = pickCharacter();
+    closeIWasRightWindow();
     setView({ phase: 'playing', answer: null });
     await audio.playCharacter(ch, settings.wpm, settings.toneHz);
     if (s !== session) return;
@@ -165,18 +193,26 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
     target = null;
     cancelTimer();
     tracker.closeTrial();
+    const heard = tracker.heard;
     totalCount++;
     if (correct) correctCount++;
     else scheduler.missed(ch);
     const responseMs = correct ? (onsetMs ?? clock.now()) - toneEndMs : null;
-    const timeLimitMs = nextTimeLimit(view.timeLimitMs, correct);
-    const outcome = { correct, responseMs, timeLimitMs: view.timeLimitMs };
+    const limitBeforeMs = view.timeLimitMs;
+    const timeLimitMs = nextTimeLimit(limitBeforeMs, correct);
+    const outcome = { correct, responseMs, timeLimitMs: limitBeforeMs };
     updateSavedState(device.storage, (state) => ({
       ...state,
       timeLimitMs,
       stats: recordOutcome(state.stats, ch, outcome),
     }));
-    setView({ phase: 'feedback', answer: { character: ch, correct, responseMs }, timeLimitMs });
+    if (!correct) openIWasRightWindow(limitBeforeMs, heard);
+    setView({
+      phase: 'feedback',
+      answer: { character: ch, correct, responseMs },
+      timeLimitMs,
+      iWasRightAvailable: !correct,
+    });
     if (correct) {
       await audio.playChime();
     } else {
@@ -193,20 +229,67 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
     schedule(NEXT_TRIAL_DELAY_MS, () => void startTrial());
   }
 
+  // `heard` is kept here only for the log: it must never reach the view.
+  function openIWasRightWindow(limitBeforeMs: number, heard: string) {
+    overturnable = { limitBeforeMs, heard };
+    const s = session;
+    iWasRightTimer = clock.setTimeout(() => {
+      iWasRightTimer = null;
+      if (s === session) closeIWasRightWindow();
+    }, I_WAS_RIGHT_MS);
+  }
+
+  function closeIWasRightWindow() {
+    if (iWasRightTimer !== null) clock.clearTimeout(iWasRightTimer);
+    iWasRightTimer = null;
+    overturnable = null;
+    if (view.iWasRightAvailable) setView({ iWasRightAvailable: false });
+  }
+
+  function iWasRight() {
+    if (overturnable === null || view.answer === null) return;
+    const { limitBeforeMs, heard } = overturnable;
+    const character = view.answer.character;
+    closeIWasRightWindow();
+    correctCount++;
+    scheduler.unmissed(character);
+    const timeLimitMs = nextTimeLimit(limitBeforeMs, true);
+    const entry = { heard, character, atMs: clock.wallMs() };
+    updateSavedState(device.storage, (state) => ({
+      ...state,
+      timeLimitMs,
+      // The trial's outcome becomes correct; responseMs stays null (no trusted response time).
+      stats: amendLastOutcome(state.stats, character, (o) => ({ ...o, correct: true })),
+      iWasRightLog: [...state.iWasRightLog, entry],
+    }));
+    setView({ answer: { ...view.answer, correct: true }, timeLimitMs });
+  }
+
   function elapsedMs(): number {
     return elapsedBeforeMs + (runningSinceMs === null ? 0 : clock.now() - runningSinceMs);
   }
 
   /** Start (or restart after a pause) running: devices on, "Ready…", then trials. */
   function run() {
+    const s = session;
     audio.prepare();
-    unsubscribe = [recognizer.onResult(onResults), mic.onVoiceOnset(onVoiceOnset)];
+    unsubscribe = [
+      recognizer.onResult(onResults),
+      recognizer.onEnded(onRecognizerEnded),
+      recognizer.onError(onRecognizerError),
+      mic.onVoiceOnset(onVoiceOnset),
+    ];
     recognizer.start();
-    // Without a mic level meter, answers are timed by recognition instead of voice onset.
-    mic.start().catch(() => {});
+    if (s !== session) return; // it couldn't start (setupFailed has run)
+    // A refused mic can't drill (the recognizer needs it too). Without a mic level meter
+    // for any other reason, answers are timed by recognition instead of voice onset.
+    mic.start().catch((e: unknown) => {
+      if (s === session && isMicRefused(e)) setupFailed('mic-denied');
+    });
     void wakeLock.acquire().catch(() => {}); // best effort: the drill works without it
     runningSinceMs = clock.now();
-    setView({ phase: 'ready', answer: null, summary: null });
+    recognizerFailures = 0;
+    setView({ phase: 'ready', problem: null, answer: null, summary: null });
     schedule(READY_MS, () => void startTrial());
   }
 
@@ -214,6 +297,7 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
   function halt() {
     session++;
     cancelTimer();
+    closeIWasRightWindow();
     audio.stop();
     target = null;
     tracker.closeTrial();
@@ -254,7 +338,39 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
     schedule(Math.max(0, atMs + GRACE_MS - clock.now()), () => void finishTrial(false));
   }
 
+  /**
+   * The recognizer stopped on its own (routine in Chrome): start it again quietly. If it keeps
+   * stopping with nothing heard in between, it isn't working: pause and say so.
+   * (An error is always followed by "ended", so errors aren't counted separately.)
+   */
+  function onRecognizerEnded() {
+    if (++recognizerFailures >= MAX_RECOGNIZER_FAILURES) {
+      halt();
+      setView({ phase: 'paused', problem: 'recognizer-stopped', answer: null });
+      return;
+    }
+    tracker.recognizerRestarted();
+    recognizer.start();
+  }
+
+  function onRecognizerError(error: RecognizerError) {
+    if (error.kind === 'unavailable') setupFailed('speech-unavailable');
+    else if (error.kind === 'not-allowed') setupFailed('mic-denied');
+    // Other errors are followed by "ended", which restarts and counts failures.
+  }
+
+  /**
+   * The device can't drill (no speech recognition, permission refused): stop and show why.
+   * With nothing scored yet the session never really started, so it's back to Home;
+   * otherwise it pauses, keeping the score.
+   */
+  function setupFailed(problem: Problem) {
+    halt();
+    setView({ phase: totalCount === 0 ? 'idle' : 'paused', problem, answer: null });
+  }
+
   function onResults(results: RecognitionResult[]) {
+    recognizerFailures = 0; // it's hearing: working
     for (const result of results) {
       const fresh = tracker.observe(result);
       if (!fresh || target === null) continue;
@@ -286,6 +402,7 @@ export function createSessionEngine({ device, settings: partial, aliases = BUILT
       else if (view.phase !== 'paused') return;
       showSummary();
     },
+    iWasRight,
     closeSummary() {
       if (view.phase === 'summary') setView({ phase: 'idle', summary: null });
     },

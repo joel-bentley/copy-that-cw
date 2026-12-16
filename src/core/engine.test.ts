@@ -617,6 +617,129 @@ describe('session engine: voice-onset timing', () => {
   });
 });
 
+describe('session engine: recognizer resilience', () => {
+  it('a recognizer that ends on its own restarts quietly, and the trial continues', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    const ch = await untilTone(device);
+    // Before the tone ended, the old recognizer session already held these words at index 0.
+    device.recognizer.emit(0, NATO[ch], { final: true });
+    await device.audio.finish();
+    const before = device.audio.calls.length;
+
+    device.recognizer.emitEnded();
+    expect(device.recognizer.running).toBe(true);
+    expect(device.recognizer.startCount).toBe(2);
+    expect(engine.getView()).toMatchObject({ phase: 'listening', problem: null });
+    expect(device.audio.calls).toHaveLength(before);
+
+    // The new recognizer session numbers its results from 0 again: the same words are new speech.
+    device.recognizer.emit(0, NATO[ch]);
+    expect(engine.getView()).toMatchObject({ phase: 'feedback', answer: { character: ch, correct: true } });
+  });
+
+  it('3 failures in a row pause the session with a message; play clears it and starts again', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    await nextTrial(device);
+
+    device.recognizer.emitError({ kind: 'other', message: 'network' });
+    device.recognizer.emitEnded();
+    device.recognizer.emitEnded();
+    expect(engine.getView()).toMatchObject({ phase: 'listening', problem: null });
+    device.recognizer.emitError({ kind: 'other', message: 'network' });
+    device.recognizer.emitEnded();
+
+    expect(engine.getView()).toMatchObject({ phase: 'paused', problem: 'recognizer-stopped', answer: null });
+    expect(device.recognizer.running).toBe(false);
+    expect(device.mic.running).toBe(false);
+    const count = device.audio.calls.length;
+    await device.clock.advance(60_000);
+    expect(device.audio.calls).toHaveLength(count);
+
+    engine.play();
+    expect(engine.getView()).toMatchObject({ phase: 'ready', problem: null });
+    expect(device.recognizer.running).toBe(true);
+  });
+
+  it('a result from the recognizer resets the failure count', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    await nextTrial(device);
+    device.recognizer.emitEnded();
+    device.recognizer.emitEnded();
+    device.recognizer.emit(0, 'um');
+    device.recognizer.emitEnded();
+    device.recognizer.emitEnded();
+    expect(engine.getView()).toMatchObject({ phase: 'listening', problem: null });
+    expect(device.recognizer.running).toBe(true);
+    device.recognizer.emitEnded();
+    expect(engine.getView()).toMatchObject({ phase: 'paused', problem: 'recognizer-stopped' });
+  });
+
+  it('pausing resets the failure count', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    await nextTrial(device);
+    device.recognizer.emitEnded();
+    device.recognizer.emitEnded();
+    engine.pause();
+    engine.play();
+    device.recognizer.emitEnded();
+    device.recognizer.emitEnded();
+    expect(engine.getView()).toMatchObject({ phase: 'ready', problem: null });
+  });
+});
+
+describe('session engine: setup errors', () => {
+  it('without speech recognition, play does not start: Home shows the message', async () => {
+    const device = createFakeDevice({ recognizerFails: { kind: 'unavailable' } });
+    const engine = createSessionEngine({ device });
+    engine.play();
+    expect(engine.getView()).toMatchObject({ phase: 'idle', problem: 'speech-unavailable' });
+    expect(device.mic.running).toBe(false);
+    await device.clock.advance(10_000);
+    expect(device.audio.calls).toEqual([]);
+    expect(device.wakeLock.held).toBe(false);
+  });
+
+  it('a refused permission reported by the recognizer after starting goes back to Home with the message', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    await device.clock.advance(300); // the permission prompt
+    device.recognizer.emitError({ kind: 'not-allowed' });
+    expect(engine.getView()).toMatchObject({ phase: 'idle', problem: 'mic-denied', summary: null });
+    expect(device.recognizer.running).toBe(false);
+    expect(device.mic.running).toBe(false);
+    await device.clock.advance(10_000);
+    expect(device.audio.calls).toEqual([]);
+
+    engine.play();
+    expect(engine.getView()).toMatchObject({ phase: 'ready', problem: null });
+  });
+
+  it('a refusal after answers have been scored pauses, keeping the score', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    const ch = await nextTrial(device);
+    device.recognizer.emit(0, NATO[ch]);
+    device.recognizer.emitError({ kind: 'not-allowed' });
+    expect(engine.getView()).toMatchObject({ phase: 'paused', problem: 'mic-denied' });
+    engine.stop();
+    expect(engine.getView().summary).toMatchObject({ correct: 1, total: 1 });
+  });
+
+  it('a refused microphone goes back to Home with the message', async () => {
+    const device = createFakeDevice({ micFails: 'not-allowed' });
+    const engine = createSessionEngine({ device });
+    engine.play();
+    await device.clock.advance(0);
+    expect(engine.getView()).toMatchObject({ phase: 'idle', problem: 'mic-denied' });
+    expect(device.recognizer.running).toBe(false);
+    await device.clock.advance(10_000);
+    expect(device.audio.calls).toEqual([]);
+  });
+});
 describe('session engine: adaptive time limit', () => {
   it('shrinks the limit after a correct answer and grows it after a miss', async () => {
     const { device, engine } = setup();
@@ -744,6 +867,8 @@ describe('session engine: saved state', () => {
     expect(engine.getView().timeLimitMs).toBe(6000);
   });
 });
+
+
 
 
 describe('session engine: scheduler', () => {
@@ -917,3 +1042,148 @@ describe('session engine: summary weakest characters', () => {
   });
 });
 
+
+
+
+describe('session engine: "I was right"', () => {
+  it('pressing within the window makes the miss correct and undoes the limit change', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    const ch = await nextTrial(device);
+    await device.clock.advance(3000); // miss: 3.0 s → 3.45 s
+    expect(engine.getView()).toMatchObject({ answer: { character: ch, correct: false }, iWasRightAvailable: true });
+
+    await device.clock.advance(1000);
+    engine.iWasRight();
+
+    expect(engine.getView()).toMatchObject({
+      answer: { character: ch, correct: true },
+      timeLimitMs: 2910, // back to 3.0 s, then the correct-answer step (× 0.97)
+      iWasRightAvailable: false,
+    });
+    expect(device.storage.doc).toMatchObject({ timeLimitMs: 2910 });
+  });
+
+  it('a corrected miss counts as correct in the saved character stats', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    const ch = await nextTrial(device);
+    await device.clock.advance(3000); // miss
+    engine.iWasRight();
+
+    const reloaded = createSessionEngine({ device: createFakeDevice({ saved: device.storage.doc }) });
+    expect(reloaded.characterStats().find((s) => s.character === ch)).toMatchObject({ tried: true, accuracy: 1 });
+  });
+
+  it('the button goes away after about 1.5 s, and pressing then does nothing', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    const ch = await nextTrial(device);
+    await device.clock.advance(3000); // miss
+    await device.clock.advance(1499);
+    expect(engine.getView().iWasRightAvailable).toBe(true);
+    await device.clock.advance(1);
+    expect(engine.getView().iWasRightAvailable).toBe(false);
+
+    engine.iWasRight();
+    expect(engine.getView().answer).toMatchObject({ character: ch, correct: false });
+    expect(engine.getView().timeLimitMs).toBeCloseTo(3450);
+    expect(device.storage.doc).toMatchObject({ iWasRightLog: [] });
+  });
+
+  it('is not offered after a correct answer', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    const ch = await nextTrial(device);
+    device.recognizer.emit(0, NATO[ch]);
+    expect(engine.getView()).toMatchObject({ answer: { correct: true }, iWasRightAvailable: false });
+    engine.iWasRight();
+    expect(engine.getView().timeLimitMs).toBeCloseTo(2910);
+  });
+
+  it('the window closes when the next character starts or the session pauses', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    await nextTrial(device);
+    await device.clock.advance(3000); // miss
+    await device.audio.finish(); // buzz
+    await device.audio.finish(); // spoken answer
+    await device.clock.advance(800); // next tone starts, within 1.5 s of the miss
+    expect(device.audio.playing?.kind).toBe('character');
+    expect(engine.getView().iWasRightAvailable).toBe(false);
+    engine.iWasRight();
+    expect(engine.getView().timeLimitMs).toBeCloseTo(3450);
+
+    await device.audio.finish();
+    await device.clock.advance(engine.getView().timeLimitMs); // another miss
+    expect(engine.getView().iWasRightAvailable).toBe(true);
+    engine.pause();
+    expect(engine.getView().iWasRightAvailable).toBe(false);
+    engine.iWasRight();
+    expect(engine.getView().timeLimitMs).toBeCloseTo(3967.5);
+  });
+
+  it('logs the correction with what was heard, the target and the date', async () => {
+    const device = createFakeDevice({ wallClockStartMs: 1_800_000_000_000 });
+    const engine = createSessionEngine({ device });
+    engine.play();
+    await trialFor(device, 'D');
+    device.recognizer.emit(500, 'Bravo'); // heard as another character: a miss
+    await device.clock.advance(700);
+    const pressedAt = 1_800_000_000_000 + device.clock.now();
+    engine.iWasRight();
+
+    expect(device.storage.doc).toMatchObject({ iWasRightLog: [{ heard: 'Bravo', character: 'D', atMs: pressedAt }] });
+  });
+
+  it('logs what was heard before a timeout, and appends to the existing log', async () => {
+    const saved = { version: 1, timeLimitMs: 3000, iWasRightLog: [{ heard: 'sticks', character: '6', atMs: 1234 }] };
+    const device = createFakeDevice({ saved });
+    const engine = createSessionEngine({ device });
+    engine.play();
+    await trialFor(device, 'D');
+    device.recognizer.emit(500, 'flibbert'); // names no character
+    await device.clock.advance(engine.getView().timeLimitMs);
+    engine.iWasRight();
+
+    expect(device.storage.doc).toMatchObject({
+      iWasRightLog: [
+        { heard: 'sticks', character: '6', atMs: 1234 },
+        { heard: 'flibbert', character: 'D' },
+      ],
+    });
+  });
+
+  it('the session summary counts the corrected trial as correct', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    await nextTrial(device);
+    await device.clock.advance(3000); // miss
+    engine.iWasRight();
+    await device.audio.finish(); // buzz
+    await device.audio.finish(); // spoken answer
+    await device.clock.advance(800);
+    await nextTrial(device);
+    await device.clock.advance(engine.getView().timeLimitMs); // a real miss
+    engine.stop();
+
+    expect(engine.getView().summary).toMatchObject({ correct: 1, total: 2, startTimeLimitMs: 3000 });
+    expect(engine.getView().summary!.endTimeLimitMs).toBeCloseTo(3346.5); // 3.0 × 0.97 × 1.15
+  });
+
+  it('never puts what the recognizer heard into the view', async () => {
+    const { device, engine } = setup();
+    const views: unknown[] = [];
+    engine.subscribe((v) => views.push(v));
+    engine.play();
+    await nextTrial(device);
+    device.recognizer.emit(0, 'flibbert');
+    await device.clock.advance(3000); // miss
+    engine.iWasRight();
+    await device.clock.advance(2000);
+
+    expect(device.storage.doc).toMatchObject({ iWasRightLog: [{ heard: 'flibbert' }] });
+    expect(views.length).toBeGreaterThan(0);
+    expect(JSON.stringify(views)).not.toContain('flibbert');
+  });
+});
