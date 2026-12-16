@@ -146,6 +146,10 @@ const ALL_PHRASES = [...new Set([...Object.values(NATO).flat(), ...Object.values
 // ---------- Audio ----------
 let ctx = null;
 function audio() {
+  // iOS: without this, Web Audio is muted by the silent switch and may fight the mic for the audio route.
+  if (navigator.audioSession && navigator.audioSession.type !== 'play-and-record') {
+    try { navigator.audioSession.type = 'play-and-record'; } catch (e) { log('audioSession failed: ' + e, 'warn'); }
+  }
   if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
   if (ctx.state === 'suspended') ctx.resume();
   return ctx;
@@ -306,6 +310,7 @@ async function detectFeatures() {
   f.speechSynthesis = 'speechSynthesis' in window;
   f.AudioContext = !!(window.AudioContext || window.webkitAudioContext);
   f.wakeLock = 'wakeLock' in navigator;
+  f.audioSession = 'audioSession' in navigator;
   if (SR) {
     const probe = new SR();
     f.processLocallyProp = 'processLocally' in probe;
