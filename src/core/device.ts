@@ -1,0 +1,82 @@
+// The device port: the only seam between the core and the outside world.
+// The core receives one of these; the browser adapter (src/browser/) implements it,
+// and tests use a fake. Pure types — no browser or React imports.
+
+/** Unsubscribe function returned by every `on*` subscription. */
+export type Unsubscribe = () => void;
+
+export interface Audio {
+  /** Play a character's Morse tone. Resolves when the tone has finished sounding. */
+  playCharacter(ch: string, wpm: number, hz: number): Promise<void>;
+  /** Two-note "correct" chime. Resolves when finished. */
+  playChime(): Promise<void>;
+  /** Low "miss" buzz. Resolves when finished. */
+  playBuzz(): Promise<void>;
+  /** Speak text aloud (en-US). Resolves when speech ends. */
+  speak(text: string): Promise<void>;
+}
+
+export interface RecognitionResult {
+  /** Index of the result within the recognizer's session (results grow/rewrite in place). */
+  index: number;
+  isFinal: boolean;
+  /** Transcript alternatives, best first. */
+  alternatives: string[];
+}
+
+export type RecognizerError =
+  | { kind: 'unavailable' } // no speech recognition (e.g. Dictation off)
+  | { kind: 'not-allowed' } // mic / speech permission refused
+  | { kind: 'other'; message: string };
+
+export interface Recognizer {
+  start(): void;
+  stop(): void;
+  /** Results for one recognition event, in index order. */
+  onResult(listener: (results: RecognitionResult[]) => void): Unsubscribe;
+  onEnded(listener: () => void): Unsubscribe;
+  onError(listener: (error: RecognizerError) => void): Unsubscribe;
+}
+
+export interface MicLevel {
+  /** Start listening for voice onset (adapter calibrates the noise floor). */
+  start(): Promise<void>;
+  stop(): void;
+  /** Fired when voice onset is detected; `atMs` is on the same timeline as `Clock.now()`. */
+  onVoiceOnset(listener: (atMs: number) => void): Unsubscribe;
+}
+
+export type TimerId = number;
+
+export interface Clock {
+  /** Milliseconds on a monotonic timeline. */
+  now(): number;
+  setTimeout(callback: () => void, ms: number): TimerId;
+  clearTimeout(id: TimerId): void;
+}
+
+export interface RandomSource {
+  /** Uniform in [0, 1). */
+  next(): number;
+}
+
+export interface Storage {
+  /** Load the single versioned state document, or null if none saved. */
+  load(): unknown | null;
+  save(doc: unknown): void;
+}
+
+export interface WakeLock {
+  acquire(): Promise<void>;
+  release(): Promise<void>;
+}
+
+export interface Device {
+  audio: Audio;
+  recognizer: Recognizer;
+  mic: MicLevel;
+  clock: Clock;
+  random: RandomSource;
+  storage: Storage;
+  wakeLock: WakeLock;
+}
