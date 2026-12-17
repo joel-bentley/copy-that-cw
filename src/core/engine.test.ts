@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createCore } from './app';
-import { createSessionEngine, type EngineSettings, type ViewState } from './engine';
+import { createSessionEngine, type EngineSettings, type SessionEngine, type ViewState } from './engine';
 import { createProgress } from './progress';
 import { nextTimeLimit } from './timeLimit';
 import { createFakeDevice, type FakeDevice } from './testing/fakeDevice';
@@ -91,10 +91,13 @@ describe('session engine: core drill loop', () => {
     expect(engine.getView()).toMatchObject({ phase: 'feedback', answer: { character: ch, correct: true } });
   });
 
-  it('play unlocks audio and starts the recognizer straight away, then says "Ready…" before the first tone', async () => {
+  it('play unlocks audio and opens the mic, then starts the recognizer, then says "Ready…" before the first tone', async () => {
     const { device, engine } = setup();
     engine.play();
     expect(device.audio.prepareCount).toBe(1);
+    expect(device.mic.running).toBe(true);
+    expect(engine.getView()).toMatchObject({ phase: 'starting', timeLimitMs: 3000 });
+    await device.clock.advance(0); // the devices report ready at once
     expect(device.recognizer.running).toBe(true);
     expect(engine.getView()).toMatchObject({ phase: 'ready', timeLimitMs: 3000 });
     expect(device.audio.calls).toEqual([]);
@@ -356,12 +359,14 @@ describe('session engine: core drill loop', () => {
     engine.play();
     const ch = await nextTrial(device);
     device.recognizer.emit(0, NATO[ch]);
-    expect(phases).toEqual(['ready', 'playing', 'listening', 'feedback']);
+    expect(phases).toEqual(['starting', 'ready', 'playing', 'listening', 'feedback']);
   });
 
   it('stop ends the session: summary shown, recognizer off, no more sounds', async () => {
     const { device, engine } = setup();
     engine.play();
+    const ch = await nextTrial(device);
+    device.recognizer.emit(0, NATO[ch]);
     await untilTone(device);
     engine.stop();
     expect(engine.getView()).toMatchObject({ phase: 'summary', answer: null });
@@ -401,6 +406,8 @@ describe('session engine: session controls', () => {
 
     engine.play();
     expect(device.audio.prepareCount).toBe(2);
+    expect(engine.getView()).toMatchObject({ phase: 'starting', answer: null });
+    await device.clock.advance(0); // the devices report ready at once
     expect(device.recognizer.running).toBe(true);
     expect(device.mic.running).toBe(true);
     expect(engine.getView()).toMatchObject({ phase: 'ready', answer: null });
@@ -546,9 +553,228 @@ describe('session engine: session controls', () => {
     expect(engine.getView()).toMatchObject({ phase: 'idle', summary: null });
 
     engine.play();
-    await nextTrial(device);
+    const b = await nextTrial(device);
+    device.recognizer.emit(1, NATO[b]);
     engine.stop();
-    expect(engine.getView().summary).toMatchObject({ correct: 0, total: 0 });
+    expect(engine.getView().summary).toMatchObject({ correct: 1, total: 1 }); // this session's only
+  });
+});
+
+describe('session engine: devices-ready gate', () => {
+  /** An engine on a device whose startup the test drives (mic prompt, calibration, recognizer started). */
+  function setupManualStartup(settings?: Partial<EngineSettings>, options: Parameters<typeof createFakeDevice>[0] = {}) {
+    const device = createFakeDevice({ manualStartup: true, ...options });
+    const engine = createSessionEngine({ device, settings });
+    return { device, engine };
+  }
+
+  it('until the mic is granted: "Starting…", recognizer not started, no tone, session clock still', async () => {
+    const { device, engine } = setupManualStartup();
+    engine.play();
+    expect(device.audio.prepareCount).toBe(1);
+    expect(engine.getView()).toMatchObject({ phase: 'starting', problem: null });
+    expect(device.mic.prompting).toBe(true);
+    expect(device.recognizer.startCount).toBe(0);
+
+    await device.clock.advance(60_000); // a long look at the permission prompt
+    expect(engine.getView().phase).toBe('starting');
+    expect(device.recognizer.startCount).toBe(0);
+    expect(device.audio.calls).toEqual([]);
+  });
+
+  it('once the mic is granted the recognizer starts; "Starting…" lasts until it has started and the mic has calibrated', async () => {
+    for (const order of ['started first', 'calibrated first'] as const) {
+      const { device, engine } = setupManualStartup();
+      engine.play();
+      await device.mic.grant();
+      expect(device.recognizer.startCount).toBe(1);
+      expect(engine.getView().phase).toBe('starting');
+
+      if (order === 'started first') device.recognizer.emitStarted();
+      else await device.mic.emitCalibrated();
+      await device.clock.advance(5000);
+      expect(engine.getView().phase).toBe('starting');
+      expect(device.audio.calls).toEqual([]);
+
+      if (order === 'started first') await device.mic.emitCalibrated();
+      else device.recognizer.emitStarted();
+      expect(engine.getView().phase).toBe('ready');
+    }
+  });
+
+  /** Play (or resume) and get through the gate; returns when "Ready…" has just begun. */
+  async function playUntilReadyPause(device: FakeDevice, engine: SessionEngine) {
+    engine.play();
+    await device.mic.grant();
+    device.recognizer.emitStarted();
+    await device.mic.emitCalibrated();
+  }
+
+  it('with both ready: "Ready…" for about a second, then the first trial; the session clock starts with "Ready…"', async () => {
+    const { device, engine } = setupManualStartup({ sessionLengthMs: 3000 });
+    engine.play();
+    await device.clock.advance(20_000); // longer than the whole session, spent at the prompt
+    await device.mic.grant();
+    device.recognizer.emitStarted();
+    await device.mic.emitCalibrated();
+    expect(engine.getView().phase).toBe('ready');
+
+    await device.clock.advance(999);
+    expect(device.audio.calls).toEqual([]);
+    await device.clock.advance(1);
+    expect(device.audio.playing?.kind).toBe('character');
+    expect(engine.getView().phase).toBe('playing');
+
+    // The 3 s session isn't used up yet: the first trial is not the last.
+    await device.audio.finish();
+    await device.clock.advance(engine.getView().timeLimitMs); // a timeout, ending at 4 s on the session clock
+    expect(engine.getView().phase).toBe('feedback');
+    while (device.audio.playing) await device.audio.finish();
+    expect(engine.getView().phase).toBe('summary'); // ...and by then it is
+  });
+
+  it('a resume goes through "Starting…" again', async () => {
+    const { device, engine } = setupManualStartup();
+    await playUntilReadyPause(device, engine);
+    await untilTone(device);
+    engine.pause();
+
+    engine.play();
+    expect(device.audio.prepareCount).toBe(2);
+    expect(engine.getView()).toMatchObject({ phase: 'starting', answer: null });
+    expect(device.mic.prompting).toBe(true);
+    expect(device.recognizer.running).toBe(false);
+    await device.mic.grant();
+    expect(device.recognizer.running).toBe(true);
+    device.recognizer.emitStarted();
+    expect(engine.getView().phase).toBe('starting');
+    await device.mic.emitCalibrated();
+    expect(engine.getView().phase).toBe('ready');
+    const before = device.audio.calls.length;
+    await device.clock.advance(999);
+    expect(device.audio.calls).toHaveLength(before);
+    await device.clock.advance(1);
+    expect(engine.getView().phase).toBe('playing');
+  });
+
+  it('a refused mic goes back to Home with the "microphone denied" message', async () => {
+    const { device, engine } = setupManualStartup();
+    engine.play();
+    await device.mic.refuse();
+    expect(engine.getView()).toMatchObject({ phase: 'idle', problem: 'mic-denied', summary: null });
+    expect(device.recognizer.startCount).toBe(0);
+    expect(device.wakeLock.held).toBe(false);
+    await device.clock.advance(10_000);
+    expect(device.audio.calls).toEqual([]);
+  });
+
+  it('a mic unavailable for another reason: the recognizer still starts, and the gate waits only for it', async () => {
+    const { device, engine } = setupManualStartup();
+    engine.play();
+    await device.mic.fail();
+    expect(device.recognizer.startCount).toBe(1);
+    expect(engine.getView()).toMatchObject({ phase: 'starting', problem: null });
+    device.recognizer.emitStarted();
+    expect(engine.getView().phase).toBe('ready');
+    await device.clock.advance(1000);
+    expect(device.audio.playing?.kind).toBe('character');
+  });
+
+  it('pause during "Starting…": paused, nothing scored, devices off; Play goes through "Starting…" again', async () => {
+    const { device, engine } = setupManualStartup();
+    engine.play();
+    await device.mic.grant();
+    engine.pause();
+    expect(engine.getView()).toMatchObject({ phase: 'paused', answer: null });
+    expect(device.recognizer.running).toBe(false);
+    expect(device.mic.running).toBe(false);
+    expect(device.wakeLock.held).toBe(false);
+
+    // The devices reporting in late changes nothing.
+    device.recognizer.emitStarted();
+    await device.mic.emitCalibrated();
+    await device.clock.advance(10_000);
+    expect(engine.getView().phase).toBe('paused');
+    expect(device.audio.calls).toEqual([]);
+
+    await playUntilReadyPause(device, engine);
+    expect(engine.getView().phase).toBe('ready');
+  });
+
+  it('pause while the mic prompt is still showing, then the prompt being answered, changes nothing', async () => {
+    const { device, engine } = setupManualStartup();
+    engine.play();
+    engine.pause();
+    expect(engine.getView().phase).toBe('paused');
+    expect(device.mic.prompting).toBe(false); // forgotten: a late grant can't start the recognizer
+    expect(device.recognizer.startCount).toBe(0);
+  });
+
+  it('going to the background during "Starting…" pauses, with nothing scored and the devices off', async () => {
+    const { device, engine } = setupManualStartup();
+    engine.play();
+    await device.mic.grant();
+    engine.appBackgrounded();
+    expect(engine.getView()).toMatchObject({ phase: 'paused', answer: null });
+    expect(device.mic.running).toBe(false);
+    expect(device.recognizer.running).toBe(false);
+    expect(device.wakeLock.held).toBe(false);
+    engine.stop();
+    expect(engine.getView()).toMatchObject({ phase: 'idle', summary: null }); // nothing was scored
+  });
+
+  it('stop when paused by a problem before any trial was scored goes back to Home without the message', async () => {
+    const { device, engine } = setupManualStartup();
+    await playUntilReadyPause(device, engine);
+    await nextTrial(device);
+    for (let i = 0; i < 3; i++) device.recognizer.emitEnded();
+    expect(engine.getView()).toMatchObject({ phase: 'paused', problem: 'recognizer-stopped' });
+    engine.stop();
+    expect(engine.getView()).toMatchObject({ phase: 'idle', problem: null, summary: null });
+  });
+
+  it('stop with no trial scored goes back to Home, with no summary', async () => {
+    const stops = {
+      'during "Starting…"': async (device: FakeDevice, engine: SessionEngine) => {
+        engine.play();
+        await device.mic.grant();
+      },
+      'during "Ready…"': playUntilReadyPause,
+      'paused before the first trial': async (device: FakeDevice, engine: SessionEngine) => {
+        await playUntilReadyPause(device, engine);
+        await untilTone(device);
+        engine.pause();
+      },
+      'during the first trial': async (device: FakeDevice, engine: SessionEngine) => {
+        await playUntilReadyPause(device, engine);
+        await nextTrial(device);
+      },
+    };
+    for (const [when, before] of Object.entries(stops)) {
+      const { device, engine } = setupManualStartup();
+      await before(device, engine);
+      engine.stop();
+      expect(engine.getView(), when).toMatchObject({ phase: 'idle', summary: null, problem: null });
+      expect(device.recognizer.running, when).toBe(false);
+      expect(device.mic.running, when).toBe(false);
+      await device.clock.advance(10_000);
+      expect(device.audio.playing, when).toBeNull();
+
+      await playUntilReadyPause(device, engine); // Play starts afresh
+      expect(engine.getView().phase, when).toBe('ready');
+    }
+  });
+
+  it('stop after a scored trial shows the summary, from "Starting…" after a resume too', async () => {
+    const { device, engine } = setupManualStartup();
+    await playUntilReadyPause(device, engine);
+    const ch = await nextTrial(device);
+    device.recognizer.emit(0, NATO[ch]);
+    engine.pause();
+    engine.play();
+    expect(engine.getView().phase).toBe('starting');
+    engine.stop();
+    expect(engine.getView()).toMatchObject({ phase: 'summary', summary: { correct: 1, total: 1 } });
   });
 });
 
@@ -725,6 +951,8 @@ describe('session engine: recognizer resilience', () => {
     expect(device.audio.calls).toHaveLength(count);
 
     engine.play();
+    expect(engine.getView()).toMatchObject({ phase: 'starting', problem: null });
+    await device.clock.advance(0);
     expect(engine.getView()).toMatchObject({ phase: 'ready', problem: null });
     expect(device.recognizer.running).toBe(true);
   });
@@ -794,6 +1022,7 @@ describe('session engine: recognizer resilience', () => {
     device.recognizer.emitEnded();
     engine.pause();
     engine.play();
+    await device.clock.advance(0);
     device.recognizer.emitEnded();
     device.recognizer.emitEnded();
     expect(engine.getView()).toMatchObject({ phase: 'ready', problem: null });
@@ -805,6 +1034,7 @@ describe('session engine: setup errors', () => {
     const device = createFakeDevice({ recognizerFails: { kind: 'unavailable' } });
     const engine = createSessionEngine({ device });
     engine.play();
+    await device.clock.advance(0); // the recognizer starts once the mic is open
     expect(engine.getView()).toMatchObject({ phase: 'idle', problem: 'speech-unavailable' });
     expect(device.mic.running).toBe(false);
     await device.clock.advance(10_000);
@@ -824,7 +1054,7 @@ describe('session engine: setup errors', () => {
     expect(device.audio.calls).toEqual([]);
 
     engine.play();
-    expect(engine.getView()).toMatchObject({ phase: 'ready', problem: null });
+    expect(engine.getView()).toMatchObject({ phase: 'starting', problem: null });
   });
 
   it('a refusal after answers have been scored pauses, keeping the score', async () => {
@@ -1536,10 +1766,11 @@ describe('session engine: reset progress', () => {
     progress.resetProgress();
     engine.play();
     await nextTrial(device);
+    expect(engine.getView().timerBar).toMatchObject({ durationMs: 3000 });
     await device.clock.advance(2999);
     expect(engine.getView().phase).toBe('listening');
-    engine.stop();
-    expect(engine.getView().summary).toMatchObject({ startTimeLimitMs: 3000 });
+    await device.clock.advance(1);
+    expect(engine.getView().phase).toBe('feedback');
   });
 
   it('does nothing during a session', async () => {

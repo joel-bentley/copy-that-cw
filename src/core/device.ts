@@ -39,8 +39,11 @@ export type RecognizerError =
   | { kind: 'other'; message: string };
 
 export interface Recognizer {
+  /** Start listening. Reports "started" once it is actually listening (or an error). */
   start(): void;
   stop(): void;
+  /** Fired each time the recognizer has actually started listening after `start()`. */
+  onStarted(listener: () => void): Unsubscribe;
   /** Results for one recognition event, in index order. */
   onResult(listener: (results: RecognitionResult[]) => void): Unsubscribe;
   onEnded(listener: () => void): Unsubscribe;
@@ -51,11 +54,14 @@ export type MicError = { kind: 'not-allowed' };
 
 export interface MicLevel {
   /**
-   * Open the mic and calibrate the noise floor. Call from a user gesture (it may ask for
-   * permission). Rejects if the mic is unavailable or refused: with a `MicError` of kind
-   * 'not-allowed' when permission was refused; anything else means the mic is unavailable.
+   * Open the mic (it may ask for permission). Resolves once it is open, then calibrates the
+   * noise floor and fires `onCalibrated`. Rejects if the mic is unavailable or refused: with a
+   * `MicError` of kind 'not-allowed' when permission was refused; anything else means the mic
+   * is unavailable.
    */
   start(): Promise<void>;
+  /** Fired when the noise floor has been calibrated after `start()`: voice onsets can be detected. */
+  onCalibrated(listener: () => void): Unsubscribe;
   /** Close the mic. */
   stop(): void;
   /**

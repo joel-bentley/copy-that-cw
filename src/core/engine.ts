@@ -25,7 +25,7 @@ export const DEFAULT_SETTINGS: EngineSettings = {
   sessionLengthMs: 5 * 60_000,
 };
 
-/** "Ready…" pause before the first character and after each resume. */
+/** The Ready pause ("Ready…") before the first character and after each resume, once the devices are ready. */
 export const READY_MS = 1000;
 /** After a voice onset within the limit, how long the recognizer has to report a word naming a character. */
 export const GRACE_MS = 2500;
@@ -41,10 +41,15 @@ export const QUICK_END_MS = 2000;
 /** Pause after feedback before the next character. */
 export const NEXT_TRIAL_DELAY_MS = 800;
 
-export type Phase = 'idle' | 'ready' | 'playing' | 'listening' | 'feedback' | 'paused' | 'summary';
+/**
+ * - 'starting': "Starting…", the devices-ready gate: the mic is being opened (it may ask for
+ *   permission) and calibrated, and the recognizer started. The session clock doesn't run.
+ * - 'ready': the Ready pause, then trials ('playing', 'listening', 'feedback').
+ */
+export type Phase = 'idle' | 'starting' | 'ready' | 'playing' | 'listening' | 'feedback' | 'paused' | 'summary';
 
-/** Phases in which the session is running (clock counting, mic on). */
-const RUNNING: readonly Phase[] = ['ready', 'playing', 'listening', 'feedback'];
+/** Phases in which the session is running: devices on; the clock counts from 'ready' on. */
+const RUNNING: readonly Phase[] = ['starting', 'ready', 'playing', 'listening', 'feedback'];
 
 export interface Summary {
   correct: number;
@@ -101,12 +106,12 @@ export interface Answer {
 export interface SessionEngine {
   /**
    * Start a session, or resume a paused one. Call synchronously from the user's gesture
-   * (it unlocks audio and starts the recognizer).
+   * (it unlocks audio and opens the mic). Shows "Starting…" until the devices are ready.
    */
   play(): void;
   /** Pause: the current character is dropped unscored, the session clock stops, mic and recognizer go off. */
   pause(): void;
-  /** End the session early and show the summary. */
+  /** End the session early: the summary, or Home if no trial has been scored. */
   stop(): void;
   /** The app went to the background or the screen turned off: pauses a running session. */
   appBackgrounded(): void;
@@ -332,28 +337,56 @@ export function createSessionEngine({
     return elapsedBeforeMs + (runningSinceMs === null ? 0 : clock.now() - runningSinceMs);
   }
 
-  /** Start (or restart after a pause) running: devices on, "Ready…", then trials. */
+  /**
+   * Start (or restart after a pause) running, through the devices-ready gate: "Starting…" while
+   * the mic opens (one permission prompt at most), then the recognizer starts, reusing that
+   * permission. Once the recognizer has started and the mic has calibrated: "Ready…", then trials.
+   */
   function run() {
     const s = session;
     audio.prepare();
+    let recognizerReady = false;
+    let micReady = false;
+    const devicesReady = () => {
+      if (s !== session || view.phase !== 'starting' || !recognizerReady || !micReady) return;
+      runningSinceMs = clock.now();
+      setView({ phase: 'ready' });
+      schedule(READY_MS, () => void startTrial());
+    };
     unsubscribe = [
+      recognizer.onStarted(() => {
+        recognizerReady = true;
+        devicesReady();
+      }),
       recognizer.onResult(onResults),
       recognizer.onEnded(onRecognizerEnded),
       recognizer.onError(onRecognizerError),
+      mic.onCalibrated(() => {
+        micReady = true;
+        devicesReady();
+      }),
       mic.onVoiceOnset(onVoiceOnset),
     ];
-    startRecognizer();
-    if (s !== session) return; // it couldn't start (setupFailed has run)
-    // A refused mic can't drill (the recognizer needs it too). Without a mic level meter
-    // for any other reason, answers are timed by recognition instead of voice onset.
-    mic.start().catch((e: unknown) => {
-      if (s === session && isMicRefused(e)) setupFailed('mic-denied');
-    });
-    void wakeLock.acquire().catch(() => {}); // best effort: the drill works without it
-    runningSinceMs = clock.now();
     recognizerFailures = 0;
-    setView({ phase: 'ready', problem: null, answer: null, summary: null });
-    schedule(READY_MS, () => void startTrial());
+    setView({ phase: 'starting', problem: null, answer: null, summary: null });
+    void wakeLock.acquire().catch(() => {}); // best effort: the drill works without it
+    mic.start().then(
+      () => {
+        if (s === session) startRecognizer();
+      },
+      (e: unknown) => {
+        if (s !== session) return;
+        // A refused mic can't drill (the recognizer needs it too). Without a mic level meter
+        // for any other reason, answers are timed by recognition instead of voice onset,
+        // and the gate waits only for the recognizer.
+        if (isMicRefused(e)) {
+          setupFailed('mic-denied');
+          return;
+        }
+        micReady = true;
+        startRecognizer();
+      },
+    );
   }
 
   /**
@@ -481,7 +514,9 @@ export function createSessionEngine({
     stop() {
       if (RUNNING.includes(view.phase)) halt({ keepIWasRight: true });
       else if (view.phase !== 'paused') return;
-      showSummary();
+      // With nothing scored there's nothing to sum up: back to Home, never a 0-of-0 summary.
+      if (totalCount === 0) setView({ phase: 'idle', problem: null, answer: null });
+      else showSummary();
     },
     iWasRight,
     closeSummary() {

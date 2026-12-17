@@ -10,6 +10,7 @@ A personal app for learning to copy Morse code in your head. It plays one charac
   - On iOS this uses Apple's dictation engine, so Dictation must be turned on in iOS settings. iOS has no word hints (`phrases`) and no `processLocally`.
   - On Android Chrome, use `processLocally` and `phrases` when available. The test tablet reported on-device recognition as unavailable.
 - **iOS audio:** set `navigator.audioSession.type = 'play-and-record'`, so tones play with the silent switch on and share the audio route with the microphone.
+- **iOS microphone prompt:** iOS asks for the microphone once per app launch, the first time Play is pressed, and doesn't ask again until the app is restarted. The app opens the mic first and starts the recognizer only once the mic is granted, so the recognizer reuses that permission and there is a single prompt. (Starting both at once, as v1 did, gave two prompts.) In the v1.1 test page on the iPhone (issue 01), "mic, then recognizer" gave one prompt. A separate count for the installed Home Screen app wasn't recorded; the once-per-launch prompt is expected there too. In a Safari tab, aA → Website Settings → Microphone → Allow should stop the prompt; this is untested. The app can't remove the prompt itself.
 - No accounts and no backend. Everything is stored in `localStorage` with a version number: settings, character strengths, the current time limit, and the "I was right" log.
 - The core logic is plain TypeScript with Vitest unit tests, kept separate from React and browser APIs: Morse timing, the scheduler, the adaptive time limit, and answer matching.
 
@@ -85,7 +86,10 @@ A–Z, 0–9, `.` `,` `/` `?` (41 in total), in three groups that can be switche
 - **Play** starts or resumes a session, **Pause** pauses it, and **Stop** ends it early.
 - Pausing drops the current character without scoring it, stops the session clock, and turns the microphone off.
 - If the app goes to the background or the screen turns off, it **pauses automatically**.
-- There is a "Ready…" pause of about 1 s before the first character, and again after resuming.
+- **Starting…:** on every Play and every resume, the app first opens the microphone (this is when iOS may ask for permission). Once it's granted, it starts the recognizer. The screen shows "Starting…" until the recognizer reports that it has started and the mic has calibrated its noise floor (about 0.6 s). If the mic is unavailable for some other reason than a refusal, the session goes ahead with answers timed by recognition, and "Starting…" waits only for the recognizer. A refused mic stops with a message: back to Home if nothing has been scored yet, otherwise paused, keeping the score.
+- Then comes the **Ready pause**: "Ready…" for about 1 s, before the first character and again after resuming. The session clock starts with the Ready pause, not during "Starting…". So no character plays before the app can hear the answer.
+- Pause, and going to the background, work during "Starting…" just as during "Ready…": the session pauses with nothing scored and the devices are shut down.
+- **Stop** goes back to Home if no trial has been scored in this session, whether pressed during "Starting…", "Ready…", while paused or mid-trial. Otherwise it shows the summary. A 0-of-0 summary never appears.
 - When the time is up, the current character finishes and then the summary appears.
 - The screen is kept on during a session (Wake Lock API).
 - If the recognizer stops on its own (routine in Chrome; it didn't happen on iOS in testing), it restarts quietly. After about 3 failures in a row, the app pauses and shows a message such as "Speech recognition stopped – check connection, then press Play".

@@ -56,6 +56,13 @@ export interface FakeDeviceOptions {
   micFails?: boolean | 'not-allowed';
   /** recognizer.start() emits this error at once instead of starting (e.g. no speech recognition). */
   recognizerFails?: RecognizerError;
+  /**
+   * The test drives startup: mic.start() stays pending (a permission prompt) until `mic.grant()`,
+   * `mic.refuse()` or `mic.fail()`; calibration finishes on `mic.emitCalibrated()`; the recognizer
+   * reports started on `recognizer.emitStarted()`. Without it, the mic opens and calibrates and the
+   * recognizer reports started straight away.
+   */
+  manualStartup?: boolean;
 }
 
 export function createFakeDevice(options: FakeDeviceOptions = {}) {
@@ -80,12 +87,21 @@ export function createFakeDevice(options: FakeDeviceOptions = {}) {
   const results = listeners<[RecognitionResult[]]>();
   const ended = listeners<[]>();
   const errors = listeners<[RecognizerError]>();
+  const started = listeners<[]>();
   let recognizerRunning = false;
   let recognizerStarts = 0;
 
   // --- mic ---
   const onsets = listeners<[number]>();
+  const calibrated = listeners<[]>();
   let micRunning = false;
+  let micStarts = 0;
+  let micPrompt: { resolve: () => void; reject: (e: unknown) => void } | null = null;
+  // Fires `onCalibrated` straight away (unless manual), if this mic start is still the open one.
+  function autoCalibrate() {
+    const n = micStarts;
+    if (!options.manualStartup) queueMicrotask(() => micRunning && n === micStarts && calibrated.emit());
+  }
   let micWatchingFrom: number | null = null;
 
   // --- storage / wake lock ---
@@ -93,6 +109,13 @@ export function createFakeDevice(options: FakeDeviceOptions = {}) {
   let wakeLockHeld = false;
 
   const random = seeded(options.seed ?? 1);
+
+  function takePrompt() {
+    if (!micPrompt) throw new Error('fake mic: no mic start is pending');
+    const p = micPrompt;
+    micPrompt = null;
+    return p;
+  }
 
   const device = {
     audio: {
@@ -147,10 +170,15 @@ export function createFakeDevice(options: FakeDeviceOptions = {}) {
           return;
         }
         recognizerRunning = true;
+        const n = recognizerStarts;
+        if (!options.manualStartup) {
+          queueMicrotask(() => recognizerRunning && n === recognizerStarts && started.emit());
+        }
       },
       stop() {
         recognizerRunning = false;
       },
+      onStarted: started.add,
       onResult: results.add,
       onEnded: ended.add,
       onError: errors.add,
@@ -168,6 +196,10 @@ export function createFakeDevice(options: FakeDeviceOptions = {}) {
       emitResults(batch: RecognitionResult[]) {
         results.emit(batch);
       },
+      /** Report that the recognizer has actually started listening. */
+      emitStarted() {
+        started.emit();
+      },
       emitEnded() {
         recognizerRunning = false;
         ended.emit();
@@ -177,16 +209,31 @@ export function createFakeDevice(options: FakeDeviceOptions = {}) {
       },
     },
     mic: {
-      start() {
+      start(): Promise<void> {
+        micStarts++;
         if (options.micFails === 'not-allowed') return Promise.reject({ kind: 'not-allowed' } satisfies MicError);
         if (options.micFails) return Promise.reject(new Error('fake mic: unavailable'));
+        if (options.manualStartup) {
+          return new Promise<void>((resolve, reject) => {
+            micPrompt = {
+              resolve: () => {
+                micRunning = true;
+                resolve();
+              },
+              reject,
+            };
+          });
+        }
         micRunning = true;
+        autoCalibrate();
         return Promise.resolve();
       },
       stop() {
         micRunning = false;
         micWatchingFrom = null;
+        micPrompt = null; // a prompt still showing is forgotten, as the browser adapter does
       },
+      onCalibrated: calibrated.add,
       watchFrom(fromMs: number) {
         micWatchingFrom = fromMs;
       },
@@ -201,6 +248,30 @@ export function createFakeDevice(options: FakeDeviceOptions = {}) {
       },
       emitOnset(atMs: number = now) {
         onsets.emit(atMs);
+      },
+      /** Whether mic.start() is waiting for the test to grant, refuse or fail it. */
+      get prompting() {
+        return micPrompt !== null;
+      },
+      /** Grant the pending mic start (manualStartup) and let the engine react. Calibration is still to come. */
+      async grant(): Promise<void> {
+        takePrompt().resolve();
+        await flush();
+      },
+      /** Refuse the pending mic start (manualStartup). */
+      async refuse(): Promise<void> {
+        takePrompt().reject({ kind: 'not-allowed' } satisfies MicError);
+        await flush();
+      },
+      /** Fail the pending mic start for a reason other than refusal (manualStartup): no mic. */
+      async fail(): Promise<void> {
+        takePrompt().reject(new Error('fake mic: unavailable'));
+        await flush();
+      },
+      /** Finish calibrating (manualStartup) and let the engine react. */
+      async emitCalibrated(): Promise<void> {
+        calibrated.emit();
+        await flush();
       },
     },
     clock: {

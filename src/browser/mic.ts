@@ -22,6 +22,7 @@ interface Open {
 
 export function createBrowserMic(): MicLevel {
   const listeners = new Set<(atMs: number) => void>();
+  const calibratedListeners = new Set<() => void>();
   let open: Open | null = null;
   let generation = 0; // bumped by stop(), so a start() still in flight gives up
   let watchFrom: number | null = null;
@@ -67,6 +68,21 @@ export function createBrowserMic(): MicLevel {
 
   const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
 
+  /** Measure the noise floor for a moment, set the onset threshold, then report calibrated. */
+  async function calibrate(m: Open, g: number) {
+    const samples: number[] = [];
+    const t0 = performance.now();
+    while (performance.now() - t0 < CALIBRATE_MS) {
+      samples.push(level(m));
+      await sleep(CALIBRATE_STEP_MS);
+      if (g !== generation) return;
+    }
+    samples.sort((a, b) => a - b);
+    const floor = samples[Math.floor(samples.length * FLOOR_PERCENTILE)] ?? 0;
+    m.threshold = Math.max(floor * THRESHOLD_FACTOR, MIN_THRESHOLD);
+    for (const l of [...calibratedListeners]) l();
+  }
+
   return {
     async start() {
       const g = ++generation;
@@ -92,17 +108,7 @@ export function createBrowserMic(): MicLevel {
       source.connect(analyser);
       const m: Open = { stream, source, analyser, buf: new Float32Array(analyser.fftSize), threshold: null };
       open = m;
-
-      const samples: number[] = [];
-      const t0 = performance.now();
-      while (performance.now() - t0 < CALIBRATE_MS) {
-        samples.push(level(m));
-        await sleep(CALIBRATE_STEP_MS);
-        if (g !== generation) return;
-      }
-      samples.sort((a, b) => a - b);
-      const floor = samples[Math.floor(samples.length * FLOOR_PERCENTILE)] ?? 0;
-      m.threshold = Math.max(floor * THRESHOLD_FACTOR, MIN_THRESHOLD);
+      void calibrate(m, g); // the mic is open: resolve now, and report calibration when done
     },
     stop() {
       generation++;
@@ -119,6 +125,10 @@ export function createBrowserMic(): MicLevel {
       armed = true;
       quietSince = null;
       startPolling();
+    },
+    onCalibrated(listener): Unsubscribe {
+      calibratedListeners.add(listener);
+      return () => calibratedListeners.delete(listener);
     },
     onVoiceOnset(listener): Unsubscribe {
       listeners.add(listener);

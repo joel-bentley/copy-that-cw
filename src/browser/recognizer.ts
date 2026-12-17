@@ -24,6 +24,8 @@ interface SRInstance {
   maxAlternatives: number;
   onresult: ((e: SREvent) => void) | null;
   onend: (() => void) | null;
+  onstart: (() => void) | null;
+  onaudiostart: (() => void) | null;
   onerror: ((e: { error: string; message?: string }) => void) | null;
   start(): void;
   stop(): void;
@@ -45,6 +47,8 @@ type SpeechWindow = Window & {
 
 const LANG = 'en-US';
 const PHRASE_BOOST = 5;
+/** After "start", how long to wait for "audiostart" before reporting started anyway. */
+const AUDIOSTART_FALLBACK_MS = 500;
 
 function toError(code: string, message?: string): RecognizerError {
   if (code === 'not-allowed') return { kind: 'not-allowed' };
@@ -76,10 +80,29 @@ export function createBrowserRecognizer({ phrases = [] }: BrowserRecognizerOptio
   const resultListeners = new Set<(r: RecognitionResult[]) => void>();
   const endedListeners = new Set<() => void>();
   const errorListeners = new Set<(e: RecognizerError) => void>();
+  const startedListeners = new Set<() => void>();
   let rec: SRInstance | null = null;
   let running = false; // between rec.start() and its "end" event
   let stopping = false; // we asked it to stop and "end" hasn't come yet
   let restartWhenStopped = false; // start() was called while stopping
+  let startedReported = false; // "started" has been reported for the current run
+  let fallback: number | null = null; // reports started if "audiostart" doesn't come
+
+  /**
+   * Report started once per run: on "audiostart", or a little after "start" without it.
+   * Not while stopping: a late event from the run being stopped isn't news of the next one.
+   */
+  function reportStarted() {
+    clearFallback();
+    if (startedReported || !running || stopping) return;
+    startedReported = true;
+    for (const l of [...startedListeners]) l();
+  }
+
+  function clearFallback() {
+    if (fallback !== null) window.clearTimeout(fallback);
+    fallback = null;
+  }
 
   function emitError(e: RecognizerError) {
     for (const l of [...errorListeners]) l(e);
@@ -106,6 +129,7 @@ export function createBrowserRecognizer({ phrases = [] }: BrowserRecognizerOptio
 
   function begin(r: SRInstance) {
     configure(r);
+    startedReported = false;
     try {
       r.start();
       running = true;
@@ -133,7 +157,13 @@ export function createBrowserRecognizer({ phrases = [] }: BrowserRecognizerOptio
       }
       for (const l of [...resultListeners]) l(batch);
     };
+    r.onstart = () => {
+      clearFallback();
+      if (!startedReported) fallback = window.setTimeout(reportStarted, AUDIOSTART_FALLBACK_MS);
+    };
+    r.onaudiostart = reportStarted;
     r.onend = () => {
+      clearFallback();
       running = false;
       const wasStopping = stopping;
       stopping = false;
@@ -170,6 +200,7 @@ export function createBrowserRecognizer({ phrases = [] }: BrowserRecognizerOptio
     },
     stop() {
       restartWhenStopped = false;
+      clearFallback();
       if (!rec || !running || stopping) return;
       stopping = true;
       try {
@@ -177,6 +208,10 @@ export function createBrowserRecognizer({ phrases = [] }: BrowserRecognizerOptio
       } catch {
         /* already stopped */
       }
+    },
+    onStarted(l) {
+      startedListeners.add(l);
+      return () => startedListeners.delete(l);
     },
     onResult(l) {
       resultListeners.add(l);

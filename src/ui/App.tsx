@@ -65,6 +65,8 @@ export function App({ engine, progress }: Core) {
 
 function status(view: ViewState): string {
   switch (view.phase) {
+    case 'starting':
+      return 'Starting…';
     case 'ready':
       return 'Ready…';
     case 'playing':
