@@ -72,11 +72,20 @@ export interface ViewState {
   answer: Answer | null;
   /** Set in the 'summary' phase. */
   summary: Summary | null;
+  /** Set while listening for an answer: the timer bar empties over the trial's limit. */
+  timerBar: TimerBar | null;
   /**
    * True for about 1.5 s after a miss: the "I was right" button shows. Also on the summary, when the
    * session ended within that time of its last miss.
    */
   iWasRightAvailable: boolean;
+}
+
+export interface TimerBar {
+  /** Changes every trial, so the UI starts a fresh bar. */
+  trial: number;
+  /** How long the bar takes to empty: the trial's time limit. */
+  durationMs: number;
 }
 
 export interface Answer {
@@ -153,8 +162,10 @@ export function createSessionEngine({
     timeLimitMs: loadSavedState(device.storage).timeLimitMs,
     answer: null,
     summary: null,
+    timerBar: null,
     iWasRightAvailable: false,
   };
+  let trialNumber = 0; // for TimerBar.trial
   // Bumped whenever the session stops running (pause, stop, end), so callbacks from
   // before that (sounds, timers) do nothing.
   let session = 0;
@@ -190,6 +201,7 @@ export function createSessionEngine({
 
   function setView(patch: Partial<ViewState>) {
     view = { ...view, ...patch };
+    if (view.phase !== 'listening') view.timerBar = null;
     for (const l of [...listeners]) l(view);
   }
 
@@ -226,7 +238,7 @@ export function createSessionEngine({
     onsetMs = null;
     mic.watchFrom(toneEndMs);
     tracker.openTrial();
-    setView({ phase: 'listening' });
+    setView({ phase: 'listening', timerBar: { trial: ++trialNumber, durationMs: view.timeLimitMs } });
     // The voice onset (or, without one, the word) must come within the limit.
     schedule(view.timeLimitMs, () => void finishTrial(false));
   }

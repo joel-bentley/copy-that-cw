@@ -328,6 +328,27 @@ describe('session engine: core drill loop', () => {
     expect(engine.getView().answer).toMatchObject({ character: next, correct: true });
   });
 
+  it('runs a timer bar for the time limit while listening for each answer', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    expect(engine.getView().timerBar).toBeNull(); // Ready…
+    const first = await untilTone(device);
+    expect(engine.getView().timerBar).toBeNull(); // the tone is playing
+    await device.audio.finish();
+    const limit = engine.getView().timeLimitMs;
+    const bar = engine.getView().timerBar;
+    expect(bar).toMatchObject({ durationMs: limit });
+
+    device.recognizer.emit(0, NATO[first]);
+    expect(engine.getView().timerBar).toBeNull(); // feedback
+    await nextTrial(device);
+    expect(engine.getView().timerBar).toMatchObject({ durationMs: engine.getView().timeLimitMs });
+    expect(engine.getView().timerBar!.trial).not.toBe(bar!.trial); // a fresh bar each trial
+
+    engine.pause();
+    expect(engine.getView().timerBar).toBeNull();
+  });
+
   it('notifies subscribers of view changes', async () => {
     const { device, engine } = setup();
     const phases: string[] = [];

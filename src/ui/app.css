@@ -37,6 +37,29 @@ body {
   padding: 2rem 1rem;
   box-sizing: border-box;
 }
+.timer-bar {
+  width: min(100%, 24rem);
+  height: 0.5rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  overflow: hidden;
+}
+.timer-bar-fill {
+  height: 100%;
+  background: #2563eb;
+  transform-origin: left;
+  animation-name: timer-drain;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+@keyframes timer-drain {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
 .stage {
   flex: 1;
   display: flex;

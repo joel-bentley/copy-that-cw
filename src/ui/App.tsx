@@ -78,12 +78,22 @@ function status(view: ViewState): string {
   }
 }
 
+/** Empties over the time limit while the app listens for an answer (a CSS animation, restarted each trial). */
+function TimerBar({ bar }: { bar: ViewState['timerBar'] }) {
+  return (
+    <div className="timer-bar" aria-hidden="true">
+      {bar && <div key={bar.trial} className="timer-bar-fill" style={{ animationDuration: `${bar.durationMs}ms` }} />}
+    </div>
+  );
+}
+
 function Session({ view, engine }: { view: ViewState; engine: SessionEngine }) {
   const { answer } = view;
   const paused = view.phase === 'paused';
   return (
     <main className="session">
       <TimeLimit ms={view.timeLimitMs} />
+      <TimerBar bar={view.timerBar} />
       <ProblemMessage problem={view.problem} />
       <div className="stage">
         {answer ? (
