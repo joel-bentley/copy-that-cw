@@ -99,6 +99,7 @@
   Speaks "Bravo", waits, then plays the tone at the Tone slider's level. Play "Tone alone" first to hear the normal level.
   For each delay, press the button and then say how the tone sounded. Find the shortest delay where it sounds normal.
   Do it with the mic closed, then again with the mic open (section 2).
+  Then do the same with "Recorded Bravo, then tone".
 </p>
 <label>Delay after speech
   <select id="duckDelay">
@@ -107,7 +108,10 @@
   </select>
 </label><br>
 <button id="btnToneAlone" class="secondary">Tone alone</button>
-<button id="btnSpeakThenTone">Speak, then tone</button><br>
+<button id="btnSpeakThenTone">Speak, then tone</button>
+<button id="btnRecordedThenTone">Recorded Bravo, then tone</button>
+<button id="btnRecorded" class="secondary">Recorded Bravo alone</button><br>
+<span class="muted">The recorded Bravo is played through Web Audio like the tone, at the Speech slider's level. If it doesn't make the tone quieter, a 0 s delay should sound normal.</span><br>
 <button id="btnDuckNormal" class="secondary">Tone sounded normal</button>
 <button id="btnDuckQuieter" class="secondary">Tone sounded quieter</button>
 
@@ -176,7 +180,7 @@ function renderResults() {
   $('results').textContent = results.map((r) => {
     if (r.kind === 'permission') return `prompts  ${r.where} [${r.displayMode}], ${r.order}: ${r.prompts} prompt(s); ready event: ${r.readyEvent ?? '-'}`;
     if (r.kind === 'levels') return `levels   EC ${r.ec ? 'on' : 'off'}${r.micOpen ? '' : ' (mic closed)'}: tone ${r.tone}, chime ${r.chime}, speech ${r.speech}${r.note ? ' — ' + r.note : ''}`;
-    if (r.kind === 'duck') return `speech   tone ${r.delayMs / 1000} s after speech, mic ${r.micOpen ? 'open, EC ' + (r.ec ? 'on' : 'off') : 'closed'}${r.recognizer ? ', recognizer on' : ''}: ${r.sounded}`;
+    if (r.kind === 'duck') return `${r.source === 'recorded' ? 'recorded' : 'speech  '} tone ${r.delayMs / 1000} s after speech, mic ${r.micOpen ? 'open, EC ' + (r.ec ? 'on' : 'off') : 'closed'}${r.recognizer ? ', recognizer on' : ''}: ${r.sounded}`;
     if (r.kind === 'echo') return `echo     EC ${r.ec ? 'on' : 'off'}, tone ${r.tone}: ${r.falseOnsets}/${r.trials} false onsets (floor ${r.floor}, threshold ${r.threshold})`;
     return JSON.stringify(r);
   }).join('\n');
@@ -481,14 +485,39 @@ $('btnRecalibrate').onclick = () => { if (mic) calibrate(); else log('open the m
 // ---------- 4. Quieter after speech ----------
 let lastDuck = null;
 $('btnToneAlone').onclick = () => playChar($('ch').value, level('toneLevel'));
-$('btnSpeakThenTone').onclick = async () => {
+let recorded = null; // the decoded recorded Bravo
+async function playRecorded(volume) {
+  const ac = audio();
+  if (!recorded) {
+    const bytes = await (await fetch('bravo.mp3')).arrayBuffer();
+    recorded = await ac.decodeAudioData(bytes);
+    log(`recorded Bravo decoded: ${recorded.duration.toFixed(2)} s`, 'muted');
+  }
+  const src = ac.createBufferSource();
+  const gain = ac.createGain();
+  src.buffer = recorded;
+  gain.gain.value = volume;
+  src.connect(gain).connect(ac.destination);
+  src.start();
+  return new Promise((res) => { src.onended = () => { src.disconnect(); gain.disconnect(); res(); }; });
+}
+async function speakThenTone(source) {
   const delayMs = Number($('duckDelay').value);
-  await speak('Bravo', level('speechLevel'));
-  log(`speech ended; tone in ${delayMs} ms`, 'muted');
+  try {
+    if (source === 'recorded') await playRecorded(level('speechLevel'));
+    else await speak('Bravo', level('speechLevel'));
+  } catch (e) {
+    log('playing Bravo failed: ' + (e.name || e), 'bad');
+    return;
+  }
+  log(`${source} Bravo ended; tone in ${delayMs} ms`, 'muted');
   await sleep(delayMs);
   await playChar($('ch').value, level('toneLevel'));
-  lastDuck = { delayMs, micOpen: !!mic, ec: mic ? mic.ec : null, recognizer: recRunning };
-};
+  lastDuck = { source, delayMs, micOpen: !!mic, ec: mic ? mic.ec : null, recognizer: recRunning };
+}
+$('btnSpeakThenTone').onclick = () => speakThenTone('speechSynthesis');
+$('btnRecordedThenTone').onclick = () => speakThenTone('recorded');
+$('btnRecorded').onclick = () => playRecorded(level('speechLevel')).catch((e) => log('playing Bravo failed: ' + (e.name || e), 'bad'));
 function saveDuck(sounded) {
   if (!lastDuck) { log('press "Speak, then tone" first', 'warn'); return; }
   saveResult({ kind: 'duck', ...lastDuck, tone: level('toneLevel'), speech: level('speechLevel'), sounded });
