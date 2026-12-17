@@ -1,0 +1,464 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Copy That: audio and permission test</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; background: #111; color: #eee; }
+  h1 { font-size: 1.2rem; margin: 0 0 12px; }
+  h2 { font-size: 1rem; margin: 24px 0 8px; color: #9cf; }
+  p { margin: 6px 0; }
+  button { font-size: 1rem; padding: 10px 16px; margin: 4px 4px 4px 0; border-radius: 8px; border: 0; background: #2a6; color: #fff; }
+  button.secondary { background: #444; }
+  button.danger { background: #a33; }
+  button:disabled { opacity: .4; }
+  label { margin-right: 12px; }
+  input[type=number] { width: 4.5em; font-size: 1rem; }
+  input[type=text] { font-size: 1rem; }
+  .slider { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+  .slider span:first-child { width: 4.5em; }
+  .slider input { flex: 1; max-width: 320px; }
+  .slider output { width: 3em; font-family: ui-monospace, monospace; }
+  .box { white-space: pre-wrap; font-family: ui-monospace, monospace; font-size: .8rem; background: #1b1b1b; padding: 8px; border-radius: 6px; }
+  #log { font-family: ui-monospace, monospace; font-size: .75rem; max-height: 40vh; overflow-y: auto; background: #1b1b1b; padding: 8px; border-radius: 6px; }
+  #meter { height: 14px; background: #1b1b1b; border-radius: 4px; position: relative; max-width: 420px; overflow: hidden; }
+  #meterBar { height: 100%; width: 0; background: #2a6; }
+  #meterThreshold { position: absolute; top: 0; bottom: 0; width: 2px; background: #fc6; left: 0; }
+  .ok { color: #6d6; } .bad { color: #f66; } .muted { color: #888; } .warn { color: #fc6; }
+</style>
+</head>
+<body>
+<h1>Copy That: audio and permission test</h1>
+<p class="muted">Run this on the iPhone with AirPods in. Each section saves its results below. When you're done, use "Copy all results" and paste them into issue 01.</p>
+<div id="env" class="box">checking…</div>
+
+<h2>1. Permission prompts</h2>
+<p class="muted">
+  iOS asks only once per launch, so <b>close the app or tab completely</b> before each try. Then press one button and count the prompts you see.
+  Do this in a Safari tab, in the installed Home Screen app, and in a Safari tab with aA → Website Settings → Microphone → Allow.
+</p>
+<button id="btnMicThenRec">Start mic, then recognizer (new order)</button>
+<button id="btnBothAtOnce" class="secondary">Start both at once (v1 order)</button>
+<br>
+<label>Where
+  <select id="permWhere">
+    <option>Safari tab</option>
+    <option>Home Screen app</option>
+    <option>Safari tab, Microphone: Allow</option>
+    <option>Home Screen app, Microphone: Allow</option>
+  </select>
+</label>
+<label>Prompts seen <input id="permPrompts" type="number" min="0" max="5" value="1"></label>
+<button id="btnSavePerm" class="secondary">Save this try</button>
+
+<h2>2. Levels</h2>
+<p class="muted">
+  Find slider values where the tone is the loudest sound (or equal), the chime is no louder than the tone, and speech is about as loud as the tone.
+  Try it with echo cancellation on and with it off. Then save each.
+  If the speech slider makes no difference, write that in the note: iOS may ignore the speech volume.
+</p>
+<div>
+  <label><input type="radio" name="ec" value="on" checked> echoCancellation on (as v1)</label>
+  <label><input type="radio" name="ec" value="off"> echoCancellation off</label>
+</div>
+<label><input id="withRec" type="checkbox" checked> also run the recognizer while the mic is open (as the app does)</label><br>
+<button id="btnOpenMic">Open mic</button>
+<button id="btnCloseMic" class="secondary">Close mic</button>
+<div id="micState" class="box">mic closed</div>
+<div id="meter"><div id="meterBar"></div><div id="meterThreshold"></div></div>
+
+<div class="slider"><span>Tone</span><input id="toneLevel" type="range" min="0" max="1" step="0.05" value="0.5"><output id="toneLevelOut">0.50</output></div>
+<div class="slider"><span>Chime</span><input id="chimeLevel" type="range" min="0" max="1" step="0.05" value="0.5"><output id="chimeLevelOut">0.50</output></div>
+<div class="slider"><span>Speech</span><input id="speechLevel" type="range" min="0" max="1" step="0.05" value="1"><output id="speechLevelOut">1.00</output></div>
+<label>Character <input id="ch" type="text" value="K" size="2" maxlength="1"></label>
+<label>WPM <input id="wpm" type="number" value="20" min="5" max="40"></label>
+<label>Tone Hz <input id="hz" type="number" value="600" min="400" max="1000"></label><br>
+<button id="btnTone">Tone</button>
+<button id="btnChime">Chime</button>
+<button id="btnSpeak">Speak "Bravo"</button>
+<button id="btnSequence" class="secondary">Tone → chime → tone → speech</button><br>
+<label>Note <input id="levelNote" type="text" size="30" placeholder="e.g. loud enough at full volume"></label>
+<button id="btnSaveLevels" class="secondary">Save these levels</button>
+
+<h2>3. Echo and the voice-onset detector</h2>
+<p class="muted">
+  <b>Stay silent.</b> Each try plays a tone at the Tone slider's level, then watches for a voice onset for 3 s, the way the app does
+  (threshold max(4 × noise floor, 0.01), ignoring the first 120 ms). Any onset is a false one, set off by the tone's echo or by noise.
+  Run 20 with echo cancellation off and 20 with it on, both with the Tone slider at 1.
+  The mic opens with the echo cancellation setting from section 2.
+</p>
+<button id="btnEchoOnce">Tone and watch</button>
+<button id="btnEcho20">Repeat 20</button>
+<button id="btnRecalibrate" class="secondary">Recalibrate noise floor</button>
+<button id="btnStop" class="danger" disabled>Stop</button>
+<div id="echoState" class="box">no runs yet</div>
+
+<h2>Results</h2>
+<div id="results" class="box">No results yet.</div>
+<button id="btnCopy" class="secondary">Copy all results</button>
+<button id="btnClear" class="secondary">Clear results</button>
+
+<h2>Log</h2>
+<div id="log"></div>
+
+<script>
+'use strict';
+
+// ---------- Constants (the same as the app's) ----------
+const MORSE = {
+  A:'.-',B:'-...',C:'-.-.',D:'-..',E:'.',F:'..-.',G:'--.',H:'....',I:'..',J:'.---',K:'-.-',L:'.-..',M:'--',
+  N:'-.',O:'---',P:'.--.',Q:'--.-',R:'.-.',S:'...',T:'-',U:'..-',V:'...-',W:'.--',X:'-..-',Y:'-.--',Z:'--..',
+  '0':'-----','1':'.----','2':'..---','3':'...--','4':'....-','5':'.....','6':'-....','7':'--...','8':'---..','9':'----.',
+  '.':'.-.-.-',',':'--..--','/':'-..-.','?':'..--..'
+};
+const RAMP_S = 0.005;
+const LEAD_S = 0.05;
+const CALIBRATE_MS = 600;
+const FLOOR_PERCENTILE = 0.9;
+const THRESHOLD_FACTOR = 4;
+const MIN_THRESHOLD = 0.01;
+const GUARD_MS = 120;
+const WATCH_MS = 3000;
+const RESULTS_KEY = 'copyThatAudioTest';
+
+const $ = (id) => document.getElementById(id);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const t0 = performance.now();
+const ms = () => Math.round(performance.now() - t0);
+
+function log(msg, cls = '') {
+  const line = document.createElement('div');
+  line.className = cls;
+  line.textContent = `${(ms() / 1000).toFixed(3)}s  ${msg}`;
+  $('log').prepend(line);
+}
+
+// ---------- Environment ----------
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const displayMode = (window.matchMedia('(display-mode: standalone)').matches || navigator.standalone) ? 'standalone' : 'browser';
+$('env').textContent = [
+  `display mode: ${displayMode}`,
+  `speech recognition: ${SR ? 'yes' : 'NO'}`,
+  `getUserMedia: ${navigator.mediaDevices && navigator.mediaDevices.getUserMedia ? 'yes' : 'NO'}`,
+  `navigator.audioSession: ${'audioSession' in navigator ? 'yes' : 'no'}`,
+  `speechSynthesis: ${'speechSynthesis' in window ? 'yes' : 'NO'}`,
+  `user agent: ${navigator.userAgent}`,
+].join('\n');
+
+// ---------- Results ----------
+let results = [];
+try { results = JSON.parse(localStorage.getItem(RESULTS_KEY) || '[]'); } catch { results = []; }
+function saveResult(r) {
+  results.push({ at: new Date().toISOString(), displayMode, ...r });
+  localStorage.setItem(RESULTS_KEY, JSON.stringify(results));
+  renderResults();
+}
+function renderResults() {
+  if (!results.length) { $('results').textContent = 'No results yet.'; return; }
+  $('results').textContent = results.map((r) => {
+    if (r.kind === 'permission') return `prompts  ${r.where} [${r.displayMode}], ${r.order}: ${r.prompts} prompt(s); ready event: ${r.readyEvent ?? '-'}`;
+    if (r.kind === 'levels') return `levels   EC ${r.ec ? 'on' : 'off'}${r.micOpen ? '' : ' (mic closed)'}: tone ${r.tone}, chime ${r.chime}, speech ${r.speech}${r.note ? ' — ' + r.note : ''}`;
+    if (r.kind === 'echo') return `echo     EC ${r.ec ? 'on' : 'off'}, tone ${r.tone}: ${r.falseOnsets}/${r.trials} false onsets (floor ${r.floor}, threshold ${r.threshold})`;
+    return JSON.stringify(r);
+  }).join('\n');
+}
+renderResults();
+$('btnCopy').onclick = async () => {
+  const text = JSON.stringify(results, null, 2);
+  try { await navigator.clipboard.writeText(text); log('results copied', 'ok'); }
+  catch { log('copy failed; select the results box and copy by hand', 'bad'); $('results').textContent = text; }
+};
+$('btnClear').onclick = () => {
+  if (!confirm('Clear all saved results?')) return;
+  results = [];
+  localStorage.removeItem(RESULTS_KEY);
+  renderResults();
+};
+
+// ---------- Audio ----------
+let ctx = null;
+function audio() {
+  // As the app: set before the context exists, so tones ignore the silent switch and share the route with the mic.
+  if (navigator.audioSession && navigator.audioSession.type !== 'play-and-record') {
+    try { navigator.audioSession.type = 'play-and-record'; } catch (e) { log('audioSession failed: ' + e, 'warn'); }
+  }
+  if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
+  if (ctx.state === 'suspended') ctx.resume();
+  return ctx;
+}
+// Plays tones on one oscillator at `level`; resolves with the end time on the performance.now() timeline.
+function playTones(tones, level) {
+  const ac = audio();
+  const osc = ac.createOscillator();
+  const gain = ac.createGain();
+  osc.type = 'sine';
+  gain.gain.value = 0;
+  osc.connect(gain).connect(ac.destination);
+  const start = ac.currentTime + LEAD_S;
+  let end = start;
+  for (const { startS, durationS, hz } of tones) {
+    const s = start + startS, e = s + durationS;
+    osc.frequency.setValueAtTime(hz, s);
+    gain.gain.setValueAtTime(0, s);
+    gain.gain.linearRampToValueAtTime(level, s + RAMP_S);
+    gain.gain.setValueAtTime(level, e - RAMP_S);
+    gain.gain.linearRampToValueAtTime(0, e);
+    end = Math.max(end, e);
+  }
+  osc.start(start);
+  osc.stop(end + 0.02);
+  const endPerf = performance.now() + (end - ac.currentTime) * 1000;
+  return new Promise((res) => { osc.onended = () => { osc.disconnect(); gain.disconnect(); res(endPerf); }; });
+}
+function playChar(ch, level) {
+  const code = MORSE[ch.toUpperCase()] || MORSE.K;
+  const dit = 1.2 / Number($('wpm').value || 20);
+  const hz = Number($('hz').value || 600);
+  const tones = [];
+  let t = 0;
+  for (const el of code) {
+    const d = el === '.' ? dit : 3 * dit;
+    tones.push({ startS: t, durationS: d, hz });
+    t += d + dit;
+  }
+  return playTones(tones, level);
+}
+function playChime(level) {
+  return playTones([{ startS: 0, durationS: 0.1, hz: 659 }, { startS: 0.12, durationS: 0.16, hz: 880 }], level);
+}
+function speak(text, volume) {
+  return new Promise((res) => {
+    if (!('speechSynthesis' in window)) return res();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = 'en-US';
+    u.volume = volume;
+    u.onend = () => res();
+    u.onerror = () => res();
+    speechSynthesis.speak(u);
+  });
+}
+const level = (id) => Number($(id).value);
+for (const id of ['toneLevel', 'chimeLevel', 'speechLevel']) {
+  $(id).oninput = () => { $(id + 'Out').textContent = level(id).toFixed(2); };
+}
+$('btnTone').onclick = () => playChar($('ch').value, level('toneLevel'));
+$('btnChime').onclick = () => playChime(level('chimeLevel'));
+$('btnSpeak').onclick = () => speak('Bravo', level('speechLevel'));
+$('btnSequence').onclick = async () => {
+  await playChar($('ch').value, level('toneLevel'));
+  await sleep(500);
+  await playChime(level('chimeLevel'));
+  await sleep(700);
+  await playChar($('ch').value, level('toneLevel'));
+  await sleep(500);
+  await speak('Bravo', level('speechLevel'));
+};
+$('btnSaveLevels').onclick = () => {
+  saveResult({
+    kind: 'levels', ec: ecSetting(), micOpen: !!mic, recognizer: recRunning,
+    tone: level('toneLevel'), chime: level('chimeLevel'), speech: level('speechLevel'), note: $('levelNote').value.trim(),
+  });
+  log('levels saved', 'ok');
+};
+
+// ---------- Mic ----------
+let mic = null; // { stream, source, analyser, buf, ec, applied, floor, threshold }
+const ecSetting = () => document.querySelector('input[name=ec]:checked').value === 'on';
+function micLevel() {
+  mic.analyser.getFloatTimeDomainData(mic.buf);
+  let sum = 0;
+  for (const v of mic.buf) sum += v * v;
+  return Math.sqrt(sum / mic.buf.length);
+}
+async function calibrate() {
+  const samples = [];
+  const start = performance.now();
+  while (mic && performance.now() - start < CALIBRATE_MS) { samples.push(micLevel()); await sleep(20); }
+  if (!mic) return;
+  samples.sort((a, b) => a - b);
+  mic.floor = samples[Math.floor(samples.length * FLOOR_PERCENTILE)] || 0;
+  mic.threshold = Math.max(mic.floor * THRESHOLD_FACTOR, MIN_THRESHOLD);
+  log(`noise floor ${mic.floor.toFixed(4)}, threshold ${mic.threshold.toFixed(4)}`, 'muted');
+  renderMicState();
+}
+async function openMic(ec = ecSetting()) {
+  closeMic();
+  log(`getUserMedia requested (echoCancellation ${ec})`);
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: ec, noiseSuppression: true } });
+  const settings = stream.getAudioTracks()[0]?.getSettings?.() ?? {};
+  log(`getUserMedia granted; applied echoCancellation: ${settings.echoCancellation}`, 'ok');
+  const ac = audio();
+  const source = ac.createMediaStreamSource(stream);
+  const analyser = ac.createAnalyser();
+  analyser.fftSize = 1024;
+  source.connect(analyser);
+  mic = { stream, source, analyser, buf: new Float32Array(analyser.fftSize), ec, applied: settings.echoCancellation, floor: null, threshold: null };
+  renderMicState();
+  await calibrate();
+}
+function closeMic() {
+  if (!mic) return;
+  mic.source.disconnect();
+  for (const t of mic.stream.getTracks()) t.stop();
+  mic = null;
+  renderMicState();
+}
+function renderMicState() {
+  $('micState').textContent = mic
+    ? `mic open: echoCancellation requested ${mic.ec}, applied ${mic.applied ?? 'unknown'}\n` +
+      `noise floor ${mic.floor?.toFixed(4) ?? 'calibrating…'}, threshold ${mic.threshold?.toFixed(4) ?? '-'}\n` +
+      `recognizer ${recRunning ? 'running' : 'off'}`
+    : `mic closed\nrecognizer ${recRunning ? 'running' : 'off'}`;
+}
+// Live meter: level against threshold, scaled so 0.1 RMS fills the bar.
+(function meter() {
+  if (mic) {
+    const lvl = micLevel();
+    $('meterBar').style.width = Math.min(100, lvl * 1000) + '%';
+    $('meterBar').style.background = mic.threshold !== null && lvl > mic.threshold ? '#fc6' : '#2a6';
+    $('meterThreshold').style.left = Math.min(100, (mic.threshold ?? 0) * 1000) + '%';
+  } else {
+    $('meterBar').style.width = '0';
+  }
+  requestAnimationFrame(meter);
+})();
+
+// ---------- Recognizer ----------
+let rec = null;
+let recRunning = false;
+let recWanted = false;
+let readyEvent = null; // the first of start/audiostart seen since the last startRecognizer()
+let recStartedAt = 0;
+function startRecognizer() {
+  if (!SR) { log('no speech recognition', 'bad'); return; }
+  if (!rec) {
+    rec = new SR();
+    rec.lang = 'en-US';
+    rec.continuous = true;
+    rec.interimResults = true;
+    for (const ev of ['start', 'audiostart', 'soundstart', 'speechstart', 'speechend', 'soundend', 'audioend']) {
+      rec.addEventListener(ev, () => {
+        const since = Math.round(performance.now() - recStartedAt);
+        if (readyEvent === null && (ev === 'start' || ev === 'audiostart')) readyEvent = ev;
+        log(`recognizer ${ev} (+${since} ms after start())`, ev === 'start' || ev === 'audiostart' ? 'ok' : 'muted');
+      });
+    }
+    rec.onresult = (e) => {
+      const r = e.results[e.results.length - 1];
+      log(`recognizer heard "${r[0].transcript}"${r.isFinal ? ' (final)' : ''}`, 'muted');
+    };
+    rec.onerror = (e) => log(`recognizer error: ${e.error}`, e.error === 'no-speech' ? 'muted' : 'bad');
+    rec.onend = () => {
+      recRunning = false;
+      log('recognizer end', 'muted');
+      renderMicState();
+      if (recWanted) { try { rec.start(); recRunning = true; } catch (e) { log('restart failed: ' + e, 'bad'); } }
+    };
+  }
+  if (recRunning) return;
+  recWanted = true;
+  readyEvent = null;
+  recStartedAt = performance.now();
+  log('recognizer start() called');
+  try { rec.start(); recRunning = true; } catch (e) { log('recognizer start failed: ' + e, 'bad'); }
+  renderMicState();
+}
+function stopRecognizer() {
+  recWanted = false;
+  if (rec && recRunning) { try { rec.stop(); } catch {} }
+}
+
+// ---------- 1. Permission prompts ----------
+let lastOrder = null;
+$('btnMicThenRec').onclick = async () => {
+  lastOrder = 'mic then recognizer';
+  audio();
+  try { await openMic(true); } catch (e) { log('mic failed: ' + (e.name || e), 'bad'); return; }
+  startRecognizer();
+};
+$('btnBothAtOnce').onclick = () => {
+  lastOrder = 'both at once';
+  audio();
+  startRecognizer();
+  openMic(true).catch((e) => log('mic failed: ' + (e.name || e), 'bad'));
+};
+$('btnSavePerm').onclick = () => {
+  if (!lastOrder) { log('press one of the start buttons first', 'warn'); return; }
+  saveResult({ kind: 'permission', where: $('permWhere').value, order: lastOrder, prompts: Number($('permPrompts').value), readyEvent });
+  log('try saved', 'ok');
+};
+
+// ---------- 2. Mic controls ----------
+async function openForTests() {
+  audio();
+  await openMic();
+  if ($('withRec').checked) startRecognizer(); else stopRecognizer();
+}
+$('btnOpenMic').onclick = () => openForTests().catch((e) => log('mic failed: ' + (e.name || e), 'bad'));
+$('btnCloseMic').onclick = () => { stopRecognizer(); closeMic(); };
+for (const radio of document.querySelectorAll('input[name=ec]')) {
+  radio.onchange = () => { if (mic) openForTests().catch((e) => log('mic failed: ' + (e.name || e), 'bad')); };
+}
+$('withRec').onchange = () => { if (mic) { if ($('withRec').checked) startRecognizer(); else stopRecognizer(); } };
+
+// ---------- 3. Echo test ----------
+let stopRequested = false;
+function setRunning(running) {
+  for (const id of ['btnEchoOnce', 'btnEcho20', 'btnRecalibrate', 'btnOpenMic', 'btnCloseMic']) $(id).disabled = running;
+  $('btnStop').disabled = !running;
+}
+// Plays one tone, then watches for an onset; resolves with its time after the tone ended, or null.
+async function echoTrial(ch) {
+  const toneEnd = await playChar(ch, level('toneLevel'));
+  let onset = null, peak = 0;
+  while (!stopRequested && mic && performance.now() < toneEnd + WATCH_MS) {
+    const now = performance.now();
+    if (now >= toneEnd + GUARD_MS) {
+      const lvl = micLevel();
+      peak = Math.max(peak, lvl);
+      if (onset === null && lvl > mic.threshold) onset = Math.round(now - toneEnd);
+    }
+    await sleep(10);
+  }
+  return { onset, peak };
+}
+async function runEcho(n) {
+  stopRequested = false;
+  setRunning(true);
+  try {
+    if (!mic) await openForTests();
+    if (!mic || mic.threshold === null) { log('mic not ready', 'bad'); return; }
+    const { ec, applied, floor, threshold } = mic;
+    const letters = Object.keys(MORSE).filter((c) => /[A-Z]/.test(c));
+    const onsets = [];
+    let done = 0;
+    for (let i = 0; i < n && !stopRequested; i++) {
+      const ch = letters[Math.floor(Math.random() * letters.length)];
+      const { onset, peak } = await echoTrial(ch);
+      if (stopRequested) break;
+      done++;
+      if (onset !== null) onsets.push(onset);
+      log(`${ch}: ${onset === null ? 'no onset' : 'FALSE ONSET at +' + onset + ' ms'} (peak ${peak.toFixed(4)})`, onset === null ? 'ok' : 'bad');
+      $('echoState').textContent = `${done}/${n}: ${onsets.length} false onset(s)`;
+      await sleep(300);
+    }
+    if (done) {
+      saveResult({
+        kind: 'echo', ec, appliedEc: applied, recognizer: recRunning, tone: level('toneLevel'),
+        trials: done, falseOnsets: onsets.length, onsetsMs: onsets, floor: Number(floor.toFixed(4)), threshold: Number(threshold.toFixed(4)),
+      });
+    }
+  } catch (e) {
+    log('echo test failed: ' + (e.name || e), 'bad');
+  } finally {
+    setRunning(false);
+  }
+}
+$('btnEchoOnce').onclick = () => runEcho(1);
+$('btnEcho20').onclick = () => runEcho(20);
+$('btnStop').onclick = () => { stopRequested = true; };
+$('btnRecalibrate').onclick = () => { if (mic) calibrate(); else log('open the mic first', 'warn'); };
+</script>
+</body>
+</html>

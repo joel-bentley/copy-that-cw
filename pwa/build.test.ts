@@ -135,19 +135,19 @@ describe('service worker', () => {
     expect(await js?.text()).toBe(readText(script));
   });
 
-  it('leaves the speech test at /speech-test/ (inside its scope) to the network', async () => {
+  it.each(['speech-test', 'audio-test'])('leaves the test page at /%s/ (inside its scope) to the network', async (page) => {
     const worker = sw();
     await worker.install();
     await worker.activate();
     for (const url of [
-      `${origin}/copy-that-cw/speech-test/`,
-      `${origin}/copy-that-cw/speech-test/index.html`,
-      `${origin}/copy-that-cw/speech-test`,
+      `${origin}/copy-that-cw/${page}/`,
+      `${origin}/copy-that-cw/${page}/index.html`,
+      `${origin}/copy-that-cw/${page}`,
     ]) {
       expect(await worker.fetch(url, { mode: 'navigate' }), url).toBeUndefined();
     }
-    expect(await worker.fetch(`${origin}/copy-that-cw/speech-test/script.js`)).toBeUndefined();
-    expect(await worker.cachedUrls()).not.toContainEqual(expect.stringContaining('speech-test'));
+    expect(await worker.fetch(`${origin}/copy-that-cw/${page}/script.js`)).toBeUndefined();
+    expect(await worker.cachedUrls()).not.toContainEqual(expect.stringContaining(page));
   });
 
   it('replaces the old version with a new deploy, which the next launch then gets', async () => {

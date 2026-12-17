@@ -5,7 +5,7 @@
  *   takes over at once (skipWaiting), so a new deploy is used from the next launch on.
  * - Activate: deletes the caches of older builds and claims open pages.
  * - Fetch: serves the app shell and built files from the cache, falling back to the network.
- *   Anything under `bypass` (the Step 0 speech test) and any other page is left to the browser.
+ *   Anything under `bypass` (the test pages) and any other page is left to the browser.
  */
 export function renderServiceWorker(options: { version: string; precache: string[]; bypass: string[] }): string {
   return `// Copy That service worker. Generated at build time by pwa/serviceWorker.ts.

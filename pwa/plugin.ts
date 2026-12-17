@@ -8,8 +8,8 @@ import { renderServiceWorker } from './serviceWorker.ts';
 const APP_NAME = 'Copy That';
 const MANIFEST = 'manifest.webmanifest';
 const SERVICE_WORKER = 'sw.js';
-// Published inside the app's scope by .github/workflows/pages.yml; the service worker leaves it alone.
-const SPEECH_TEST = 'speech-test/';
+// Test pages published inside the app's scope by .github/workflows/pages.yml; the service worker leaves them alone.
+const TEST_PAGES = ['speech-test/', 'audio-test/'];
 const APPLE_TOUCH_ICON = 'icons/apple-touch-icon.png';
 const ICONS = { 'icons/icon-192.png': 192, 'icons/icon-512.png': 512, [APPLE_TOUCH_ICON]: 180 };
 
@@ -71,7 +71,7 @@ export function pwa(): Plugin {
           hash.update(f).update(out.type === 'chunk' ? out.code : out.source);
         }
         const precache = ['./', ...files.filter((f) => f !== 'index.html')];
-        const source = renderServiceWorker({ version: hash.digest('hex').slice(0, 16), precache, bypass: [SPEECH_TEST] });
+        const source = renderServiceWorker({ version: hash.digest('hex').slice(0, 16), precache, bypass: TEST_PAGES });
         writeFileSync(join(options.dir ?? config.build.outDir, SERVICE_WORKER), source);
       },
     },
