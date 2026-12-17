@@ -145,7 +145,7 @@ describe('session engine: core drill loop', () => {
     expect(engine.getView().answer).toMatchObject({ character: '6', correct: true });
   });
 
-  it('a wrong character ends the trial at once as a miss: buzz, then the NATO answer, no replay', async () => {
+  it('a wrong character ends the trial at once as a miss: the NATO answer straight away, no other sound, no replay', async () => {
     const { device, engine } = setup({ sessionLengthMs: 3_600_000 });
     engine.play();
     await trialFor(device, 'B');
@@ -153,9 +153,9 @@ describe('session engine: core drill loop', () => {
     device.recognizer.emit(9, 'um Delta');
     expect(engine.getView()).toMatchObject({ phase: 'feedback', answer: { character: 'B', correct: false } });
 
-    await device.audio.finish(); // buzz
+    expect(device.audio.playing).toEqual({ kind: 'speak', text: 'Bravo' });
     await device.audio.finish(); // speech
-    expect(soundsSince(device, before)).toEqual([{ kind: 'buzz' }, { kind: 'speak', text: 'Bravo' }]);
+    expect(soundsSince(device, before)).toEqual([{ kind: 'speak', text: 'Bravo' }]);
 
     // A later correction in the same breath doesn't change anything.
     device.recognizer.emit(9, 'um Delta Bravo');
@@ -173,22 +173,24 @@ describe('session engine: core drill loop', () => {
       engine.play();
       await trialFor(device, ch);
       await device.clock.advance(engine.getView().timeLimitMs);
-      await device.audio.finish();
       expect(device.audio.playing).toEqual({ kind: 'speak', text: spoken });
     }
   });
 
-  it('times out as a miss if nothing is recognized within 3 s of the tone ending', async () => {
+  it('times out as a miss if nothing is recognized within 3 s of the tone ending, then speaks the answer straight away', async () => {
     const { device, engine } = setup();
     engine.play();
     const ch = await nextTrial(device);
+    const before = device.audio.calls.length;
     device.recognizer.emit(0, 'banana');
     await device.clock.advance(2999);
     expect(engine.getView()).toMatchObject({ phase: 'listening', answer: null });
 
     await device.clock.advance(1);
     expect(engine.getView()).toMatchObject({ phase: 'feedback', answer: { character: ch, correct: false } });
-    expect(device.audio.playing).toEqual({ kind: 'buzz' });
+    expect(device.audio.playing).toEqual({ kind: 'speak', text: NATO[ch] });
+    await device.audio.finish();
+    expect(soundsSince(device, before)).toEqual([{ kind: 'speak', text: NATO[ch] }]);
   });
 
   it('moves on to the next character automatically after feedback', async () => {
@@ -210,8 +212,7 @@ describe('session engine: core drill loop', () => {
     await nextTrial(device);
     device.recognizer.emit(0, 'um');
     await device.clock.advance(3000);
-    await device.audio.finish();
-    await device.audio.finish();
+    await device.audio.finish(); // spoken answer
 
     const second = await nextTrial(device);
     device.recognizer.emit(0, NATO[otherLetter(second)], { final: true });
@@ -237,8 +238,7 @@ describe('session engine: core drill loop', () => {
     await nextTrial(device);
     device.recognizer.emit(0, 'um');
     await device.clock.advance(3000);
-    await device.audio.finish();
-    await device.audio.finish();
+    await device.audio.finish(); // spoken answer
 
     const second = await nextTrial(device);
     device.recognizer.emit(0, 'um uh');
@@ -291,8 +291,7 @@ describe('session engine: core drill loop', () => {
     await nextTrial(device);
     device.recognizer.emit(0, 'How');
     await device.clock.advance(3000);
-    await device.audio.finish();
-    await device.audio.finish();
+    await device.audio.finish(); // spoken answer
 
     const second = await nextTrial(device);
     device.recognizer.emit(0, NAMES[second].toUpperCase());
@@ -312,14 +311,13 @@ describe('session engine: core drill loop', () => {
     expect(engine.getView().answer).toMatchObject({ character: ch, correct: true });
   });
 
-  it('ignores speech heard during the buzz and the spoken answer', async () => {
+  it('ignores speech heard during the spoken answer', async () => {
     const { device, engine } = setup({ sessionLengthMs: 3_600_000 });
     engine.play();
     await trialFor(device, 'B');
     await device.clock.advance(engine.getView().timeLimitMs);
-    device.recognizer.emit(3, 'Bravo'); // during the buzz
-    await device.audio.finish();
-    device.recognizer.emit(4, 'Bravo'); // the app's own voice
+    device.recognizer.emit(3, 'Bravo'); // the app's own voice, interim
+    device.recognizer.emit(4, 'Bravo', { final: true }); // and as a final result
     await device.audio.finish();
     expect(engine.getView().answer).toMatchObject({ character: 'B', correct: false });
 
@@ -505,7 +503,6 @@ describe('session engine: session controls', () => {
     await nextTrial(device);
     await device.clock.advance(3000);
     expect(engine.getView().phase).toBe('feedback');
-    await device.audio.finish(); // buzz
     await device.audio.finish(); // spoken answer
     expect(engine.getView().phase).not.toBe('summary');
 
@@ -792,7 +789,7 @@ describe('session engine: voice-onset timing', () => {
 
     await device.clock.advance(1);
     expect(engine.getView()).toMatchObject({ phase: 'feedback', answer: { character: ch, correct: false } });
-    expect(device.audio.playing).toEqual({ kind: 'buzz' });
+    expect(device.audio.playing).toEqual({ kind: 'speak', text: NATO[ch] });
   });
 
   it('a cough early in the window does not cut the time limit short', async () => {
@@ -1490,7 +1487,6 @@ describe('session engine: "I was right"', () => {
     engine.play();
     await nextTrial(device);
     await device.clock.advance(3000); // miss
-    await device.audio.finish(); // buzz
     await device.audio.finish(); // spoken answer
     await device.clock.advance(800); // next tone starts, within 1.5 s of the miss
     expect(device.audio.playing?.kind).toBe('character');
@@ -1547,7 +1543,6 @@ describe('session engine: "I was right"', () => {
     await device.clock.advance(3000); // miss
     engine.iWasRight();
     const afterCorrection = engine.getView().timeLimitMs;
-    await device.audio.finish(); // buzz
     await device.audio.finish(); // spoken answer
     await device.clock.advance(800);
     await nextTrial(device);
@@ -1569,7 +1564,6 @@ describe('session engine: "I was right"', () => {
     engine.play();
     const ch = await nextTrial(device);
     await device.clock.advance(3000); // miss, and the session's time is up
-    await device.audio.finish(); // buzz
     await device.audio.finish(); // spoken answer
     expect(engine.getView()).toMatchObject({
       phase: 'summary',
@@ -1729,7 +1723,6 @@ describe('session engine: numbers and symbols', () => {
     engine.play();
     await trialFor(device, ch);
     await device.clock.advance(engine.getView().timeLimitMs);
-    await device.audio.finish(); // buzz
     expect(device.audio.playing).toEqual({ kind: 'speak', text: spoken });
   });
 });

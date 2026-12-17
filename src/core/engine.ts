@@ -281,8 +281,6 @@ export function createSessionEngine({
     if (correct) {
       await audio.playChime();
     } else {
-      await audio.playBuzz();
-      if (s !== session) return;
       await audio.speak(spokenAnswer(ch));
     }
     if (s !== session) return;

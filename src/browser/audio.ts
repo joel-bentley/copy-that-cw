@@ -37,11 +37,11 @@ export function audioContext(): AudioContext {
 }
 
 /** Play a sequence of tones on one oscillator; resolves when the oscillator stops. */
-function playTones(tones: { startS: number; durationS: number; hz: number }[], type: OscillatorType = 'sine') {
+function playTones(tones: { startS: number; durationS: number; hz: number }[]) {
   const ac = audioContext();
   const osc = ac.createOscillator();
   const gain = ac.createGain();
-  osc.type = type;
+  osc.type = 'sine';
   gain.gain.value = 0;
   osc.connect(gain).connect(ac.destination);
   const t0 = ac.currentTime + LEAD_S;
@@ -90,9 +90,6 @@ export function createBrowserAudio(): Audio {
         { startS: 0, durationS: 0.1, hz: 659 },
         { startS: 0.12, durationS: 0.16, hz: 880 },
       ]);
-    },
-    playBuzz() {
-      return playTones([{ startS: 0, durationS: 0.3, hz: 150 }], 'square');
     },
     speak(text) {
       return new Promise<void>((resolve) => {

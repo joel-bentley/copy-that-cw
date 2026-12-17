@@ -16,8 +16,6 @@ export interface Audio {
   playCharacter(ch: string, wpm: number, hz: number): Promise<void>;
   /** Two-note "correct" chime. Resolves when finished. */
   playChime(): Promise<void>;
-  /** Low "miss" buzz. Resolves when finished. */
-  playBuzz(): Promise<void>;
   /** Speak text aloud (en-US). Resolves when speech ends. */
   speak(text: string): Promise<void>;
   /** Silence everything now (tones and speech). Pending play/speak promises resolve. */

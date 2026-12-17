@@ -50,7 +50,7 @@ A–Z, 0–9, `.` `,` `/` `?` (41 in total), in three groups that can be switche
    - A final result for an earlier result, with no interim results in this trial, is a late leftover and is ignored.
    - The first new partial result that names a character ends the trial: correct if it is the played character, wrong if it is any other character.
 5. **Correct:** a pleasant two-note chime, generated with Web Audio.
-6. **Wrong or timeout:** a low buzz, generated with Web Audio. Then `speechSynthesis` says the answer, using NATO words for letters and numbers ("Bravo", "Niner", "Question mark"). The character is **not** replayed.
+6. **Wrong or timeout:** `speechSynthesis` says the answer straight away, using NATO words for letters and numbers ("Bravo", "Niner", "Question mark"). The character is **not** replayed.
 7. After a miss, an **"I was right"** button shows for about 1.5 s. Pressing it changes the result to correct and reverses the time-limit change. The correction is logged on the device without telling the user. What the recognizer heard is never shown during a drill.
 8. Next character.
 

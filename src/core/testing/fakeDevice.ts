@@ -13,7 +13,6 @@ import type {
 export type SoundCall =
   | { kind: 'character'; ch: string; wpm: number; hz: number }
   | { kind: 'chime' }
-  | { kind: 'buzz' }
   | { kind: 'speak'; text: string };
 
 /** Let pending promise callbacks run (the engine awaits sounds and timers). */
@@ -124,7 +123,6 @@ export function createFakeDevice(options: FakeDeviceOptions = {}) {
       },
       playCharacter: (ch: string, wpm: number, hz: number) => sound({ kind: 'character', ch, wpm, hz }),
       playChime: () => sound({ kind: 'chime' }),
-      playBuzz: () => sound({ kind: 'buzz' }),
       speak: (text: string) => sound({ kind: 'speak', text }),
       stop() {
         if (!playing) return;
