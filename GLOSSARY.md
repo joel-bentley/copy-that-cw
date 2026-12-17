@@ -16,6 +16,14 @@ _Avoid_: Item, question, round
 A trial scored as not correct: either a wrong answer or a timeout.
 _Avoid_: Error, failure
 
+**Spoken answer**:
+The played character said aloud after a miss: the NATO word for a letter or number, the name for a symbol.
+_Avoid_: Correction, spoken correction
+
+**Correction**:
+A miss the user overturned with "I was right", logged together with what the recognizer heard.
+_Avoid_: Override, fix
+
 **Ready pause**:
 The short pause shown as "Ready…" before the first trial and after each resume. It starts only once the microphone and the recognizer are listening, so no trial plays before the user can answer.
 _Avoid_: Countdown, warm-up
