@@ -966,6 +966,32 @@ describe('session engine: scheduler', () => {
     }
   });
 
+  it.each([1, 2, 3, 4, 5])('a missed character whose return is dropped by Pause still comes back (seed %i)', async (seed) => {
+    const { device, engine } = setup({ sessionLengthMs: 3_600_000 }, seed);
+    engine.play();
+    const missed = await nextTrial(device);
+    await device.clock.advance(engine.getView().timeLimitMs); // miss: booked to come back
+    let i = 0;
+    for (;; i++) {
+      const ch = await untilTone(device);
+      if (ch === missed) break;
+      expect(i, `${missed} came back`).toBeLessThan(5);
+      await device.audio.finish();
+      device.recognizer.emit(i, NATO[ch]);
+    }
+    engine.pause(); // its return is dropped unscored
+    engine.play();
+    // Still within 3–5 trials of the miss (or straight after the dropped one, never back to back).
+    const next: string[] = [];
+    for (let j = 0; j < 3; j++) {
+      const ch = await nextTrial(device);
+      next.push(ch);
+      if (ch === missed) break;
+      device.recognizer.emit(100 + j, NATO[ch]);
+    }
+    expect(next).toContain(missed);
+  });
+
   /** Run `trials` trials, answering each as `answer(ch)` says; returns how often each character played. */
   async function drill(
     device: FakeDevice,

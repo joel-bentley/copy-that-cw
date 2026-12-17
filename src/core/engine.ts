@@ -220,8 +220,12 @@ export function createSessionEngine({
     tracker.closeTrial();
     const heard = tracker.heard;
     totalCount++;
-    if (correct) correctCount++;
-    else scheduler.missed(ch);
+    if (correct) {
+      correctCount++;
+      scheduler.answered(ch);
+    } else {
+      scheduler.missed(ch);
+    }
     const responseMs = correct ? (onsetMs ?? clock.now()) - toneEndMs : null;
     const limitBeforeMs = view.timeLimitMs;
     const timeLimitMs = nextTimeLimit(limitBeforeMs, correct);
