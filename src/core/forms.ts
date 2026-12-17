@@ -59,17 +59,22 @@ export function answerForms(ch: string): readonly string[] {
 export const ALL_CHARACTERS: readonly string[] = [...GROUPS.letters, ...GROUPS.numbers, ...GROUPS.symbols];
 
 const SPOKEN: Readonly<Record<string, string>> = {
-  // NATO pronunciation for numbers, except "eight": speech synthesis mangles "ait".
-  '0': 'Zero', '1': 'Wun', '2': 'Too', '3': 'Tree', '4': 'Fower',
-  '5': 'Fife', '6': 'Six', '7': 'Seven', '8': 'Eight', '9': 'Niner',
+  // Plain names for numbers: NATO number words ("Niner", "Fower") are still accepted, but not said.
+  '0': 'Zero', '1': 'One', '2': 'Two', '3': 'Three', '4': 'Four',
+  '5': 'Five', '6': 'Six', '7': 'Seven', '8': 'Eight', '9': 'Nine',
   '.': 'Period', ',': 'Comma', '/': 'Slash', '?': 'Question mark',
 };
 
-/** What the app says after a miss: NATO for letters and numbers, names for punctuation. */
+/** The spoken answer after a miss: NATO words for letters, plain names for numbers, names for symbols. */
 export function spokenAnswer(ch: string): string {
   const spoken = SPOKEN[ch];
   if (spoken) return spoken;
   const nato = NATO[ch]?.[0];
   if (!nato) throw new Error(`Unknown character ${JSON.stringify(ch)}`);
   return nato[0].toUpperCase() + nato.slice(1);
+}
+
+/** The file name of a character's spoken-answer clip, from its spoken answer: "Question mark" → "question-mark.mp3". */
+export function spokenAnswerFile(ch: string): string {
+  return `${spokenAnswer(ch).toLowerCase().replace(/[^a-z0-9]+/g, '-')}.mp3`;
 }

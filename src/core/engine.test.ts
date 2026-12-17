@@ -145,7 +145,7 @@ describe('session engine: core drill loop', () => {
     expect(engine.getView().answer).toMatchObject({ character: '6', correct: true });
   });
 
-  it('a wrong character ends the trial at once as a miss: the NATO answer straight away, no other sound, no replay', async () => {
+  it('a wrong character ends the trial at once as a miss: the spoken answer straight away, no other sound, no replay', async () => {
     const { device, engine } = setup({ sessionLengthMs: 3_600_000 });
     engine.play();
     await trialFor(device, 'B');
@@ -153,31 +153,48 @@ describe('session engine: core drill loop', () => {
     device.recognizer.emit(9, 'um Delta');
     expect(engine.getView()).toMatchObject({ phase: 'feedback', answer: { character: 'B', correct: false } });
 
-    expect(device.audio.playing).toEqual({ kind: 'speak', text: 'Bravo' });
-    await device.audio.finish(); // speech
-    expect(soundsSince(device, before)).toEqual([{ kind: 'speak', text: 'Bravo' }]);
+    expect(device.audio.playing).toEqual({ kind: 'spoken-answer', ch: 'B' });
+    await device.audio.finish(); // the spoken answer
+    expect(soundsSince(device, before)).toEqual([{ kind: 'spoken-answer', ch: 'B' }]);
 
     // A later correction in the same breath doesn't change anything.
     device.recognizer.emit(9, 'um Delta Bravo');
     expect(engine.getView().answer).toMatchObject({ character: 'B', correct: false });
   });
 
-  it('speaks NATO numbers and punctuation names after a miss', async () => {
-    for (const [groups, ch, spoken] of [
-      [['numbers'], '9', 'Niner'],
-      [['symbols'], '?', 'Question mark'],
-      [['letters'], 'X', 'X-ray'],
+  it('the next trial waits until the spoken answer has finished', async () => {
+    const { device, engine } = setup({ sessionLengthMs: 3_600_000 });
+    engine.play();
+    const ch = await nextTrial(device);
+    await device.clock.advance(engine.getView().timeLimitMs);
+    expect(device.audio.playing).toEqual({ kind: 'spoken-answer', ch });
+    const before = device.audio.calls.length;
+
+    await device.clock.advance(10_000); // a long spoken answer
+    expect(device.audio.calls).toHaveLength(before);
+    expect(engine.getView().phase).toBe('feedback');
+
+    await device.audio.finish();
+    await device.clock.advance(800);
+    expect(device.audio.playing?.kind).toBe('character');
+  });
+
+  it('gives the spoken answer for numbers and symbols after a miss', async () => {
+    for (const [groups, ch] of [
+      [['numbers'], '9'],
+      [['symbols'], '?'],
+      [['letters'], 'X'],
     ] as const) {
       // Missed trials grow the limit, so allow a long session for the character to come up.
       const { device, engine } = setup({ groups: [...groups], sessionLengthMs: 60 * 60_000 });
       engine.play();
       await trialFor(device, ch);
       await device.clock.advance(engine.getView().timeLimitMs);
-      expect(device.audio.playing).toEqual({ kind: 'speak', text: spoken });
+      expect(device.audio.playing).toEqual({ kind: 'spoken-answer', ch });
     }
   });
 
-  it('times out as a miss if nothing is recognized within 3 s of the tone ending, then speaks the answer straight away', async () => {
+  it('times out as a miss if nothing is recognized within 3 s of the tone ending, then gives the spoken answer straight away', async () => {
     const { device, engine } = setup();
     engine.play();
     const ch = await nextTrial(device);
@@ -188,9 +205,9 @@ describe('session engine: core drill loop', () => {
 
     await device.clock.advance(1);
     expect(engine.getView()).toMatchObject({ phase: 'feedback', answer: { character: ch, correct: false } });
-    expect(device.audio.playing).toEqual({ kind: 'speak', text: NATO[ch] });
+    expect(device.audio.playing).toEqual({ kind: 'spoken-answer', ch });
     await device.audio.finish();
-    expect(soundsSince(device, before)).toEqual([{ kind: 'speak', text: NATO[ch] }]);
+    expect(soundsSince(device, before)).toEqual([{ kind: 'spoken-answer', ch }]);
   });
 
   it('moves on to the next character automatically after feedback', async () => {
@@ -654,6 +671,95 @@ describe('session engine: devices-ready gate', () => {
     expect(engine.getView().phase).toBe('playing');
   });
 
+  it('"Starting…" also waits for the spoken answers to load, which begins on Play', async () => {
+    const { device, engine } = setupManualStartup({}, { manualSpokenAnswers: true });
+    engine.play();
+    expect(device.audio.loadCount).toBe(1);
+    await device.mic.grant();
+    device.recognizer.emitStarted();
+    await device.mic.emitCalibrated();
+    await device.clock.advance(5000);
+    expect(engine.getView()).toMatchObject({ phase: 'starting', problem: null });
+    expect(device.audio.calls).toEqual([]);
+
+    await device.audio.finishLoading();
+    expect(engine.getView().phase).toBe('ready');
+    await device.clock.advance(1000);
+    expect(device.audio.playing?.kind).toBe('character');
+  });
+
+  it('spoken answers that load before the devices are ready hold nothing up', async () => {
+    const { device, engine } = setupManualStartup({}, { manualSpokenAnswers: true });
+    engine.play();
+    await device.audio.finishLoading();
+    expect(engine.getView().phase).toBe('starting');
+    await device.mic.grant();
+    device.recognizer.emitStarted();
+    await device.mic.emitCalibrated();
+    expect(engine.getView().phase).toBe('ready');
+  });
+
+  it("spoken answers that fail to load: back to Home with the message, devices off, and no trial plays", async () => {
+    const { device, engine } = setupManualStartup({}, { manualSpokenAnswers: true });
+    engine.play();
+    await device.mic.grant();
+    device.recognizer.emitStarted();
+    await device.mic.emitCalibrated();
+    await device.audio.failLoading();
+    expect(engine.getView()).toMatchObject({ phase: 'idle', problem: 'spoken-answers-unavailable', summary: null });
+    expect(device.mic.running).toBe(false);
+    expect(device.recognizer.running).toBe(false);
+    expect(device.wakeLock.held).toBe(false);
+    await device.clock.advance(10_000);
+    expect(device.audio.calls).toEqual([]);
+
+    // Play tries again.
+    engine.play();
+    expect(device.audio.loadCount).toBe(2);
+    expect(engine.getView()).toMatchObject({ phase: 'starting', problem: null });
+  });
+
+  it('a load that fails after a pause is ignored, and Play loads them again', async () => {
+    const { device, engine } = setupManualStartup({}, { manualSpokenAnswers: true });
+    engine.play();
+    engine.pause();
+    await device.audio.failLoading();
+    expect(engine.getView()).toMatchObject({ phase: 'paused', problem: null });
+
+    engine.play();
+    expect(device.audio.loadCount).toBe(2);
+    await device.audio.finishLoading();
+    await device.mic.grant();
+    device.recognizer.emitStarted();
+    await device.mic.emitCalibrated();
+    expect(engine.getView().phase).toBe('ready');
+  });
+
+  it('a resume does not load the spoken answers again, and the gate does not wait for them', async () => {
+    const { device, engine } = setupManualStartup({}, { manualSpokenAnswers: true });
+    engine.play();
+    await device.audio.finishLoading();
+    await device.mic.grant();
+    device.recognizer.emitStarted();
+    await device.mic.emitCalibrated();
+    await untilTone(device);
+    engine.pause();
+
+    await playUntilReadyPause(device, engine);
+    expect(device.audio.loadCount).toBe(1);
+    expect(engine.getView().phase).toBe('ready');
+  });
+
+  it('a pause while the spoken answers are loading, then the load finishing, changes nothing', async () => {
+    const { device, engine } = setupManualStartup({}, { manualSpokenAnswers: true });
+    engine.play();
+    engine.pause();
+    await device.audio.finishLoading();
+    expect(engine.getView()).toMatchObject({ phase: 'paused', problem: null });
+    await device.clock.advance(10_000);
+    expect(device.audio.calls).toEqual([]);
+  });
+
   it('a refused mic goes back to Home with the "microphone denied" message', async () => {
     const { device, engine } = setupManualStartup();
     engine.play();
@@ -789,7 +895,7 @@ describe('session engine: voice-onset timing', () => {
 
     await device.clock.advance(1);
     expect(engine.getView()).toMatchObject({ phase: 'feedback', answer: { character: ch, correct: false } });
-    expect(device.audio.playing).toEqual({ kind: 'speak', text: NATO[ch] });
+    expect(device.audio.playing).toEqual({ kind: 'spoken-answer', ch });
   });
 
   it('a cough early in the window does not cut the time limit short', async () => {
@@ -1714,16 +1820,12 @@ describe('session engine: numbers and symbols', () => {
     expect(engine.getView().answer).toMatchObject({ character: ch, correct: true });
   });
 
-  it.each([
-    ['0', 'Zero'], ['1', 'Wun'], ['2', 'Too'], ['3', 'Tree'], ['4', 'Fower'],
-    ['5', 'Fife'], ['6', 'Six'], ['7', 'Seven'], ['8', 'Eight'], ['9', 'Niner'],
-    ['.', 'Period'], [',', 'Comma'], ['/', 'Slash'], ['?', 'Question mark'],
-  ])('a missed %s is corrected aloud as "%s"', async (ch, spoken) => {
+  it.each(['0', '1', '4', '9', '.', ',', '/', '?'])('a missed %s gets its spoken answer', async (ch) => {
     const { device, engine } = setup({ groups: ['numbers', 'symbols'], sessionLengthMs: 3_600_000 });
     engine.play();
     await trialFor(device, ch);
     await device.clock.advance(engine.getView().timeLimitMs);
-    expect(device.audio.playing).toEqual({ kind: 'speak', text: spoken });
+    expect(device.audio.playing).toEqual({ kind: 'spoken-answer', ch });
   });
 });
 

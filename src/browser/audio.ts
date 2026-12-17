@@ -1,6 +1,7 @@
-// Browser audio adapter: Web Audio oscillator tones and speechSynthesis.
+// Browser audio adapter: Web Audio oscillator tones, and the recorded spoken answers played through Web Audio.
 import type { Audio } from '../core/device';
 import { toneSchedule } from '../core/morse';
+import { loadSpokenAnswers, spokenAnswerClip } from './spokenAnswers';
 
 const RAMP_S = 0.005; // ~5 ms attack/release to avoid clicks
 const LEVEL = 0.5;
@@ -10,8 +11,8 @@ type AudioSessionNavigator = Navigator & { audioSession?: { type: string } };
 type WebkitWindow = Window & { webkitAudioContext?: typeof AudioContext };
 
 let ctx: AudioContext | null = null;
-/** Oscillators started and not yet ended, so stop() can silence them. */
-const active = new Set<OscillatorNode>();
+/** Sounds (oscillators and clips) started and not yet ended, so stop() can silence them. */
+const active = new Set<AudioScheduledSourceNode>();
 
 /**
  * The shared AudioContext. On iOS, `audioSession.type` must be 'play-and-record'
@@ -73,12 +74,9 @@ export function createBrowserAudio(): Audio {
   return {
     prepare() {
       audioContext();
-      // iOS only lets speechSynthesis talk later if it first spoke inside a user gesture.
-      if ('speechSynthesis' in window) {
-        const u = new SpeechSynthesisUtterance('');
-        u.volume = 0;
-        speechSynthesis.speak(u);
-      }
+    },
+    loadSpokenAnswers() {
+      return loadSpokenAnswers(audioContext());
     },
     playCharacter(ch, wpm, hz) {
       const { tones } = toneSchedule(ch, wpm);
@@ -91,26 +89,32 @@ export function createBrowserAudio(): Audio {
         { startS: 0.12, durationS: 0.16, hz: 880 },
       ]);
     },
-    speak(text) {
+    playSpokenAnswer(ch) {
+      const buffer = spokenAnswerClip(ch);
+      if (!buffer) return Promise.resolve(); // not loaded: the engine never plays before they are
+      const ac = audioContext();
+      const src = ac.createBufferSource();
+      src.buffer = buffer;
+      src.connect(ac.destination);
+      src.start();
+      active.add(src);
       return new Promise<void>((resolve) => {
-        if (!('speechSynthesis' in window)) return resolve();
-        const u = new SpeechSynthesisUtterance(text);
-        u.lang = 'en-US';
-        u.onend = () => resolve();
-        u.onerror = () => resolve();
-        speechSynthesis.speak(u);
+        src.onended = () => {
+          active.delete(src);
+          src.disconnect();
+          resolve();
+        };
       });
     },
     stop() {
-      // Stopping fires each oscillator's 'ended'; cancelling fires the utterance's end/error.
-      for (const osc of [...active]) {
+      // Stopping fires each sound's 'ended', which resolves its promise.
+      for (const node of [...active]) {
         try {
-          osc.stop();
+          node.stop();
         } catch {
           // not started yet or already stopped
         }
       }
-      if ('speechSynthesis' in window) speechSynthesis.cancel();
     },
   };
 }

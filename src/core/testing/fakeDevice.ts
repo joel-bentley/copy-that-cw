@@ -1,4 +1,4 @@
-// A fake Device for engine tests. Records audio and speech, resolves sounds on demand,
+// A fake Device for engine tests. Records the sounds played, resolves sounds on demand,
 // emits recognizer and mic events on demand, and has a manual clock, a seeded random
 // source and in-memory storage. Pure TypeScript: no browser APIs.
 import type {
@@ -13,7 +13,7 @@ import type {
 export type SoundCall =
   | { kind: 'character'; ch: string; wpm: number; hz: number }
   | { kind: 'chime' }
-  | { kind: 'speak'; text: string };
+  | { kind: 'spoken-answer'; ch: string };
 
 /** Let pending promise callbacks run (the engine awaits sounds and timers). */
 export function flush(): Promise<void> {
@@ -62,6 +62,11 @@ export interface FakeDeviceOptions {
    * recognizer reports started straight away.
    */
   manualStartup?: boolean;
+  /**
+   * The test drives loading the spoken answers: audio.loadSpokenAnswers() stays pending until
+   * `audio.finishLoading()` or `audio.failLoading()`. Without it, loading finishes straight away.
+   */
+  manualSpokenAnswers?: boolean;
 }
 
 export function createFakeDevice(options: FakeDeviceOptions = {}) {
@@ -69,6 +74,14 @@ export function createFakeDevice(options: FakeDeviceOptions = {}) {
   const sounds: SoundCall[] = [];
   let playing: { call: SoundCall; resolve: () => void } | null = null;
   let prepareCount = 0;
+  let loadCount = 0;
+  let loading: { resolve: () => void; reject: (e: unknown) => void } | null = null;
+  function takeLoading() {
+    if (!loading) throw new Error('fake audio: no spoken-answer load is pending');
+    const l = loading;
+    loading = null;
+    return l;
+  }
   function sound(call: SoundCall): Promise<void> {
     if (playing) throw new Error(`fake audio: ${call.kind} started while ${playing.call.kind} still playing`);
     sounds.push(call);
@@ -123,7 +136,14 @@ export function createFakeDevice(options: FakeDeviceOptions = {}) {
       },
       playCharacter: (ch: string, wpm: number, hz: number) => sound({ kind: 'character', ch, wpm, hz }),
       playChime: () => sound({ kind: 'chime' }),
-      speak: (text: string) => sound({ kind: 'speak', text }),
+      loadSpokenAnswers(): Promise<void> {
+        loadCount++;
+        if (!options.manualSpokenAnswers) return Promise.resolve();
+        return new Promise<void>((resolve, reject) => {
+          loading = { resolve, reject };
+        });
+      },
+      playSpokenAnswer: (ch: string) => sound({ kind: 'spoken-answer', ch }),
       stop() {
         if (!playing) return;
         const { resolve } = playing;
@@ -137,6 +157,20 @@ export function createFakeDevice(options: FakeDeviceOptions = {}) {
       },
       get prepareCount() {
         return prepareCount;
+      },
+      /** How many times loadSpokenAnswers() has been called. */
+      get loadCount() {
+        return loadCount;
+      },
+      /** Finish the pending spoken-answer load (manualSpokenAnswers) and let the engine react. */
+      async finishLoading(): Promise<void> {
+        takeLoading().resolve();
+        await flush();
+      },
+      /** Fail the pending spoken-answer load (manualSpokenAnswers) and let the engine react. */
+      async failLoading(): Promise<void> {
+        takeLoading().reject(new Error('fake audio: clips failed to load'));
+        await flush();
       },
       /** The sound currently playing, or null. */
       get playing(): SoundCall | null {

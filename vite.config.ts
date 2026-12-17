@@ -7,6 +7,10 @@ import { pwa } from './pwa/plugin.ts';
 export default defineConfig({
   base: '/copy-that-cw/',
   plugins: [react(), pwa()],
+  build: {
+    // The spoken-answer clips stay files of their own, never inlined into the script.
+    assetsInlineLimit: (file) => (file.endsWith('.mp3') ? false : undefined),
+  },
   test: {
     include: ['src/**/*.test.ts', 'pwa/**/*.test.ts'],
   },

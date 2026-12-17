@@ -123,6 +123,27 @@ describe('service worker', () => {
     );
   });
 
+  it('caches every spoken-answer clip on install, as a file of its own, and serves it offline', async () => {
+    const clipDir = join(root, 'src/browser/spoken-answers');
+    const clips = readdirSync(clipDir).filter((f) => f.endsWith('.mp3'));
+    expect(clips.length).toBeGreaterThan(0);
+    const built = readdirSync(join(outDir, 'assets'));
+    const worker = sw();
+    await worker.install();
+    await worker.activate();
+    worker.goOffline();
+    const cached = await worker.cachedUrls();
+    for (const clip of clips) {
+      // Not inlined into the script: a file in the build output, named for the clip.
+      const asset = built.find((f) => f.startsWith(clip.replace(/\.mp3$/, '-')) && f.endsWith('.mp3'));
+      expect(asset, clip).toBeDefined();
+      const url = `${origin}/copy-that-cw/assets/${asset}`;
+      expect(cached, clip).toContain(url);
+      const res = await worker.fetch(url);
+      expect(Buffer.from(await res!.arrayBuffer()).equals(readFileSync(join(clipDir, clip))), clip).toBe(true);
+    }
+  });
+
   it('serves the app offline once installed', async () => {
     const worker = sw();
     await worker.install();

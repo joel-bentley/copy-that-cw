@@ -1,7 +1,7 @@
 // The session engine: the drill loop and trial state machine, built against the device port.
 // Pure: no browser or React imports. The UI renders `getView()` and sends commands.
 import type { Device, MicError, RecognitionResult, RecognizerError, TimerId, Unsubscribe } from './device';
-import { GROUPS, spokenAnswer, type AliasList, type Group } from './forms';
+import { GROUPS, type AliasList, type Group } from './forms';
 import { matchAnswer } from './matcher';
 import { createProgress, type Progress } from './progress';
 import { loadSavedState, updateSavedState } from './savedState';
@@ -43,7 +43,8 @@ export const NEXT_TRIAL_DELAY_MS = 800;
 
 /**
  * - 'starting': "Starting…", the devices-ready gate: the mic is being opened (it may ask for
- *   permission) and calibrated, and the recognizer started. The session clock doesn't run.
+ *   permission) and calibrated, the recognizer started, and the spoken answers loaded (first Play
+ *   only). The session clock doesn't run.
  * - 'ready': the Ready pause, then trials ('playing', 'listening', 'feedback').
  */
 export type Phase = 'idle' | 'starting' | 'ready' | 'playing' | 'listening' | 'feedback' | 'paused' | 'summary';
@@ -65,8 +66,9 @@ export interface Summary {
  * - 'recognizer-stopped': the recognizer kept failing (check the connection, then Play).
  * - 'speech-unavailable': no speech recognition (e.g. Dictation is off on iOS).
  * - 'mic-denied': microphone (or speech recognition) permission was refused.
+ * - 'spoken-answers-unavailable': the spoken answers couldn't be loaded (check the connection, then Play).
  */
-export type Problem = 'recognizer-stopped' | 'speech-unavailable' | 'mic-denied';
+export type Problem = 'recognizer-stopped' | 'speech-unavailable' | 'mic-denied' | 'spoken-answers-unavailable';
 
 export interface ViewState {
   phase: Phase;
@@ -192,6 +194,7 @@ export function createSessionEngine({
   let recognizerFailures = 0; // failed recognizer runs in a row, since the last result
   let recognizerStartedMs = 0; // when the recognizer was last (re)started
   let recognizerErrored = false; // it reported an error (other than hearing nothing) since then
+  let spokenAnswersLoaded = false; // once loaded, they stay loaded for the app's life
 
   function startRecognizer() {
     recognizerStartedMs = clock.now();
@@ -281,7 +284,7 @@ export function createSessionEngine({
     if (correct) {
       await audio.playChime();
     } else {
-      await audio.speak(spokenAnswer(ch));
+      await audio.playSpokenAnswer(ch);
     }
     if (s !== session) return;
     if (elapsedMs() >= settings.sessionLengthMs) {
@@ -338,7 +341,8 @@ export function createSessionEngine({
   /**
    * Start (or restart after a pause) running, through the devices-ready gate: "Starting…" while
    * the mic opens (one permission prompt at most), then the recognizer starts, reusing that
-   * permission. Once the recognizer has started and the mic has calibrated: "Ready…", then trials.
+   * permission. Meanwhile the spoken answers load, unless they already have. Once the recognizer
+   * has started, the mic has calibrated and the spoken answers are loaded: "Ready…", then trials.
    */
   function run() {
     const s = session;
@@ -346,7 +350,8 @@ export function createSessionEngine({
     let recognizerReady = false;
     let micReady = false;
     const devicesReady = () => {
-      if (s !== session || view.phase !== 'starting' || !recognizerReady || !micReady) return;
+      if (s !== session || view.phase !== 'starting') return;
+      if (!recognizerReady || !micReady || !spokenAnswersLoaded) return;
       runningSinceMs = clock.now();
       setView({ phase: 'ready' });
       schedule(READY_MS, () => void startTrial());
@@ -368,6 +373,18 @@ export function createSessionEngine({
     recognizerFailures = 0;
     setView({ phase: 'starting', problem: null, answer: null, summary: null });
     void wakeLock.acquire().catch(() => {}); // best effort: the drill works without it
+    if (!spokenAnswersLoaded) {
+      audio.loadSpokenAnswers().then(
+        () => {
+          spokenAnswersLoaded = true;
+          devicesReady();
+        },
+        () => {
+          // A session never runs without them. A late failure (after a pause) is ignored: the next Play loads again.
+          if (s === session) setupFailed('spoken-answers-unavailable');
+        },
+      );
+    }
     mic.start().then(
       () => {
         if (s === session) startRecognizer();
@@ -471,7 +488,7 @@ export function createSessionEngine({
   }
 
   /**
-   * The device can't drill (no speech recognition, permission refused): stop and show why.
+   * The device can't drill (no speech recognition, permission refused, no spoken answers): stop and show why.
    * With nothing scored yet the session never really started, so it's back to Home;
    * otherwise it pauses, keeping the score.
    */

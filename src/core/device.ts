@@ -7,7 +7,7 @@ export type Unsubscribe = () => void;
 
 export interface Audio {
   /**
-   * Unlock audio output (create/resume the audio context, prime speech synthesis).
+   * Unlock audio output (create/resume the audio context).
    * Must be called synchronously from a user gesture, e.g. the Play button: iOS only
    * allows sound that was first started from one.
    */
@@ -16,9 +16,15 @@ export interface Audio {
   playCharacter(ch: string, wpm: number, hz: number): Promise<void>;
   /** Two-note "correct" chime. Resolves when finished. */
   playChime(): Promise<void>;
-  /** Speak text aloud (en-US). Resolves when speech ends. */
-  speak(text: string): Promise<void>;
-  /** Silence everything now (tones and speech). Pending play/speak promises resolve. */
+  /**
+   * Fetch and decode the spoken answers (a recorded clip per character). Resolves once they are
+   * ready; rejects if they couldn't be loaded. Once loaded they stay loaded, and a later call
+   * resolves at once. Call after `prepare()`.
+   */
+  loadSpokenAnswers(): Promise<void>;
+  /** Play a character's spoken answer (its recorded clip). Resolves when it has finished. */
+  playSpokenAnswer(ch: string): Promise<void>;
+  /** Silence everything now (tones, chime and spoken answers). Pending play promises resolve. */
   stop(): void;
 }
 

@@ -5,11 +5,12 @@ A personal app for learning to copy Morse code in your head. It plays one charac
 ## Platform & stack
 - **Installable web app (PWA)**, mainly for **iPhone Safari (iOS 26) with Bluetooth AirPods**. Chrome on an Android tablet is a secondary target.
 - React + Vite + TypeScript, hosted on **GitHub Pages** from a public repo (https://joel-bentley.github.io/copy-that-cw/) and deployed automatically on push by a GitHub Action. HTTPS is required for microphone access.
-- A service worker caches the app's files so it loads instantly.
+- A service worker caches the app's files, the spoken-answer clips included, so it loads instantly and works offline.
 - **Speech recognition:** `webkitSpeechRecognition`, continuous, with interim results.
   - On iOS this uses Apple's dictation engine, so Dictation must be turned on in iOS settings. iOS has no word hints (`phrases`) and no `processLocally`.
   - On Android Chrome, use `processLocally` and `phrases` when available. The test tablet reported on-device recognition as unavailable.
 - **iOS audio:** set `navigator.audioSession.type = 'play-and-record'`, so tones play with the silent switch on and share the audio route with the microphone.
+- **All sound goes through Web Audio**, the spoken answers included. On iOS, Web Audio stays quieter for about 2.3 s after speech synthesis speaks, so the app doesn't use speech synthesis (see `docs/adr/0001-recorded-spoken-answers.md`).
 - **iOS microphone prompt:** iOS asks for the microphone once per app launch, the first time Play is pressed, and doesn't ask again until the app is restarted. The app opens the mic first and starts the recognizer only once the mic is granted, so the recognizer reuses that permission and there is a single prompt. (Starting both at once, as v1 did, gave two prompts.) In the v1.1 test page on the iPhone (issue 01), "mic, then recognizer" gave one prompt. A separate count for the installed Home Screen app wasn't recorded; the once-per-launch prompt is expected there too. In a Safari tab, aA → Website Settings → Microphone → Allow should stop the prompt; this is untested. The app can't remove the prompt itself.
 - No accounts and no backend. Everything is stored in `localStorage` with a version number: settings, character strengths, the current time limit, and the "I was right" log.
 - The core logic is plain TypeScript with Vitest unit tests, kept separate from React and browser APIs: Morse timing, the scheduler, the adaptive time limit, and answer matching.
@@ -37,20 +38,23 @@ Before building the app, a single-page test runs on the tablet. It plays a chara
 A–Z, 0–9, `.` `,` `/` `?` (41 in total), in three groups that can be switched on and off: Letters, Numbers, Symbols.
 
 ## Drill loop
-1. The scheduler picks a character, and it is played as a live sine tone using the Web Audio API (oscillator with a fade of about 5 ms at each end). There are no audio files.
+1. The scheduler picks a character, and it is played as a live sine tone using the Web Audio API (oscillator with a fade of about 5 ms at each end). The only audio files are the spoken answers (step 6).
 2. The response timer starts when the character **finishes** playing.
 3. **Response time = voice onset.** A mic level meter marks when the user starts speaking:
    - The threshold is about 4× the calibrated noise floor, with an absolute minimum.
    - The first ~120 ms after the tone are ignored, because of echo from the tone.
    - The onset must fall within the time limit.
    - The recognizer then has a grace period of about 2.5 s to report *what* was said. The onset only counts if a matching word follows, so a cough doesn't count as an answer.
-4. Recognition runs continuously for the whole session. Anything heard while the app is making sound (tones or speech) is ignored. Only words that are **new since the tone ended** count:
+4. Recognition runs continuously for the whole session. Anything heard while the app is making sound (tones, the chime or the spoken answer) is ignored. Only words that are **new since the tone ended** count:
    - If a result grows (e.g. "Kilo" → "Kilo Delta"), only the added words count.
    - If a result is rewritten (e.g. "How" → "N"), it counts as new speech.
    - A final result for an earlier result, with no interim results in this trial, is a late leftover and is ignored.
    - The first new partial result that names a character ends the trial: correct if it is the played character, wrong if it is any other character.
 5. **Correct:** a pleasant two-note chime, generated with Web Audio.
-6. **Wrong or timeout:** `speechSynthesis` says the answer straight away, using NATO words for letters and numbers ("Bravo", "Niner", "Question mark"). The character is **not** replayed.
+6. **Wrong or timeout:** the spoken answer plays straight away: a recording of the character's name ("Bravo", "Nine", "Question mark"), played through Web Audio. The character is **not** replayed. The next trial waits until the spoken answer has finished.
+   - One clip per character, made with Piper TTS and its public-domain `en_US-ljspeech-high` voice by `scripts/spoken-answers.ts` (`npm run spoken-answers`). The clips are committed in `src/browser/spoken-answers/`, so the build doesn't need Piper.
+   - Each clip is trimmed of silence and evened out to about -15.5 LUFS, about as loud as the tone. Mono, 22.05 kHz, 48 kbps MP3.
+   - Where Piper says a word wrong, the script gives Piper a different spelling. The spoken answer itself doesn't change.
 7. After a miss, an **"I was right"** button shows for about 1.5 s. Pressing it changes the result to correct and reverses the time-limit change. The correction is logged on the device without telling the user. What the recognizer heard is never shown during a drill.
 8. Next character.
 
@@ -60,7 +64,7 @@ A–Z, 0–9, `.` `,` `/` `?` (41 in total), in three groups that can be switche
 - **Letters:** the letter name or the NATO word (Alfa/Alpha … Zulu).
 - **Numbers:** the ordinary word or the NATO pronunciation: wun, too, tree, fower, fife, six, seven, ait, niner, zero.
 - **Punctuation:** period / stop / full stop · comma · slash / stroke · question / question mark / query.
-- The spoken correction uses NATO words for letters and numbers, and "period", "comma", "slash", "question mark" for punctuation.
+- The spoken answer uses NATO words for letters, plain names for numbers ("Nine", not "Niner"), and "period", "comma", "slash", "question mark" for punctuation. The NATO number words are still accepted as answers.
 - The recognizer also returns symbols and digits directly ("?", "/", "9"). Those are accepted.
 - **Mishearing aliases:** common misrecognitions are accepted for a character, but only if they are not another character's answer.
   - The built-in list, from the Step 0 tests: sticks → 6 · fist / feist / ice → 5 · flash / lash → / · stephen / steuben → 7 · tengo → T · diner → 9 · deal → D · or → 4.
@@ -86,7 +90,8 @@ A–Z, 0–9, `.` `,` `/` `?` (41 in total), in three groups that can be switche
 - **Play** starts or resumes a session, **Pause** pauses it, and **Stop** ends it early.
 - Pausing drops the current character without scoring it, stops the session clock, and turns the microphone off.
 - If the app goes to the background or the screen turns off, it **pauses automatically**.
-- **Starting…:** on every Play and every resume, the app first opens the microphone (this is when iOS may ask for permission). Once it's granted, it starts the recognizer. The screen shows "Starting…" until the recognizer reports that it has started and the mic has calibrated its noise floor (about 0.6 s). If the mic is unavailable for some other reason than a refusal, the session goes ahead with answers timed by recognition, and "Starting…" waits only for the recognizer. A refused mic stops with a message: back to Home if nothing has been scored yet, otherwise paused, keeping the score.
+- **Starting…:** on every Play and every resume, the app first opens the microphone (this is when iOS may ask for permission). Once it's granted, it starts the recognizer. The screen shows "Starting…" until the recognizer reports that it has started and the mic has calibrated its noise floor (about 0.6 s), and the spoken answers have loaded. If the mic is unavailable for some other reason than a refusal, the session goes ahead with answers timed by recognition, and "Starting…" waits only for the recognizer. A refused mic stops with a message: back to Home if nothing has been scored yet, otherwise paused, keeping the score.
+- The **spoken answers** are fetched and decoded on the first Play, during "Starting…". Once decoded they stay decoded until the app is closed, so a resume doesn't wait for them again. If they can't be loaded, the session doesn't start: back to Home with a message such as "Couldn't load the spoken answers – check your connection, then press Play". A session never runs without them. The service worker caches them, so this should only happen on a first visit with no connection.
 - Then comes the **Ready pause**: "Ready…" for about 1 s, before the first character and again after resuming. The session clock starts with the Ready pause, not during "Starting…". So no character plays before the app can hear the answer.
 - Pause, and going to the background, work during "Starting…" just as during "Ready…": the session pauses with nothing scored and the devices are shut down.
 - **Stop** goes back to Home if no trial has been scored in this session, whether pressed during "Starting…", "Ready…", while paused or mid-trial. Otherwise it shows the summary. A 0-of-0 summary never appears.

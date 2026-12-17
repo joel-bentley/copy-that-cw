@@ -4,3 +4,4 @@ _site/
 .env*
 .DS_Store
 .scratch/
+.cache/

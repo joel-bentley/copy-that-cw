@@ -17,6 +17,7 @@ const PROBLEM_MESSAGES: Record<Problem, string> = {
   'speech-unavailable':
     'Speech recognition isn’t available. On iPhone, turn on Dictation in iOS Settings (General › Keyboard), then press Play.',
   'mic-denied': 'Microphone access needed. Allow the microphone for this site in your settings, then press Play.',
+  'spoken-answers-unavailable': 'Couldn’t load the spoken answers – check your connection, then press Play',
 };
 
 function ProblemMessage({ problem }: { problem: Problem | null }) {

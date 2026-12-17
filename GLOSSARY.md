@@ -17,7 +17,7 @@ A trial scored as not correct: either a wrong answer or a timeout.
 _Avoid_: Error, failure
 
 **Spoken answer**:
-The played character said aloud after a miss: the NATO word for a letter or number, the name for a symbol.
+The played character said aloud after a miss: the NATO word for a letter, the plain name for a number ("Nine", not "Niner"), the name for a symbol.
 _Avoid_: Correction, spoken correction
 
 **Correction**:
