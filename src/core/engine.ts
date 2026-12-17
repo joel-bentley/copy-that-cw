@@ -72,7 +72,10 @@ export interface ViewState {
   answer: Answer | null;
   /** Set in the 'summary' phase. */
   summary: Summary | null;
-  /** True for about 1.5 s after a miss: the "I was right" button shows. */
+  /**
+   * True for about 1.5 s after a miss: the "I was right" button shows. Also on the summary, when the
+   * session ended within that time of its last miss.
+   */
   iWasRightAvailable: boolean;
 }
 
@@ -100,7 +103,10 @@ export interface SessionEngine {
   appBackgrounded(): void;
   /** Leave the summary for Home. */
   closeSummary(): void;
-  /** Overturn the last miss (only while `iWasRightAvailable`): it becomes correct and its limit change is undone. */
+  /**
+   * Overturn the last miss (only while `iWasRightAvailable`): it becomes correct and its limit change
+   * is undone. On the summary, the summary's score and end limit update.
+   */
   iWasRight(): void;
   getView(): ViewState;
   subscribe(listener: (view: ViewState) => void): Unsubscribe;
@@ -165,7 +171,7 @@ export function createSessionEngine({
   let onsetMs: number | null = null; // the latest voice onset in the current trial within the limit
   let unsubscribe: Unsubscribe[] = [];
   // The miss that "I was right" can overturn, while its window is open.
-  let overturnable: { limitBeforeMs: number; heard: string } | null = null;
+  let overturnable: { character: string; limitBeforeMs: number; heard: string } | null = null;
   let iWasRightTimer: TimerId | null = null;
   let recognizerFailures = 0; // failed recognizer runs in a row, since the last result
   let recognizerStartedMs = 0; // when the recognizer was last (re)started
@@ -248,7 +254,7 @@ export function createSessionEngine({
       timeLimitMs,
       stats: recordOutcome(state.stats, ch, outcome),
     }));
-    if (!correct) openIWasRightWindow(limitBeforeMs, heard);
+    if (!correct) openIWasRightWindow(ch, limitBeforeMs, heard);
     setView({
       phase: 'feedback',
       answer: { character: ch, correct, responseMs },
@@ -264,7 +270,7 @@ export function createSessionEngine({
     }
     if (s !== session) return;
     if (elapsedMs() >= settings.sessionLengthMs) {
-      halt();
+      halt({ keepIWasRight: true });
       showSummary();
       return;
     }
@@ -272,12 +278,12 @@ export function createSessionEngine({
   }
 
   // `heard` is kept here only for the log: it must never reach the view.
-  function openIWasRightWindow(limitBeforeMs: number, heard: string) {
-    overturnable = { limitBeforeMs, heard };
-    const s = session;
+  // The window outlives the session ending (the summary offers it too); closing it cancels the timer.
+  function openIWasRightWindow(character: string, limitBeforeMs: number, heard: string) {
+    overturnable = { character, limitBeforeMs, heard };
     iWasRightTimer = clock.setTimeout(() => {
       iWasRightTimer = null;
-      if (s === session) closeIWasRightWindow();
+      closeIWasRightWindow();
     }, I_WAS_RIGHT_MS);
   }
 
@@ -289,9 +295,8 @@ export function createSessionEngine({
   }
 
   function iWasRight() {
-    if (overturnable === null || view.answer === null) return;
-    const { limitBeforeMs, heard } = overturnable;
-    const character = view.answer.character;
+    if (overturnable === null) return;
+    const { character, limitBeforeMs, heard } = overturnable;
     closeIWasRightWindow();
     correctCount++;
     scheduler.unmissed(character);
@@ -304,7 +309,11 @@ export function createSessionEngine({
       stats: amendLastOutcome(state.stats, character, (o) => ({ ...o, correct: true })),
       iWasRightLog: [...state.iWasRightLog, entry],
     }));
-    setView({ answer: { ...view.answer, correct: true }, timeLimitMs });
+    if (view.phase === 'summary' && view.summary) {
+      setView({ timeLimitMs, summary: { ...view.summary, ...summaryCounts(), endTimeLimitMs: timeLimitMs } });
+    } else if (view.answer) {
+      setView({ answer: { ...view.answer, correct: true }, timeLimitMs });
+    }
   }
 
   function elapsedMs(): number {
@@ -335,11 +344,14 @@ export function createSessionEngine({
     schedule(READY_MS, () => void startTrial());
   }
 
-  /** Stop running: drop the current trial unscored, silence everything, stop the clock. */
-  function halt() {
+  /**
+   * Stop running: drop the current trial unscored, silence everything, stop the clock.
+   * When the session ends (rather than pauses), an open "I was right" window stays open for the summary.
+   */
+  function halt({ keepIWasRight = false } = {}) {
     session++;
     cancelTimer();
-    closeIWasRightWindow();
+    if (!keepIWasRight) closeIWasRightWindow();
     audio.stop();
     target = null;
     tracker.closeTrial();
@@ -352,17 +364,20 @@ export function createSessionEngine({
     runningSinceMs = null;
   }
 
+  /** The parts of the summary that a correction from the summary changes. */
+  function summaryCounts() {
+    return {
+      correct: correctCount,
+      total: totalCount,
+      weakest: weakestCharacters(loadSavedState(device.storage).stats, enabledCharacters(), 3),
+    };
+  }
+
   function showSummary() {
     setView({
       phase: 'summary',
       answer: null,
-      summary: {
-        correct: correctCount,
-        total: totalCount,
-        startTimeLimitMs,
-        endTimeLimitMs: view.timeLimitMs,
-        weakest: weakestCharacters(loadSavedState(device.storage).stats, enabledCharacters(), 3),
-      },
+      summary: { ...summaryCounts(), startTimeLimitMs, endTimeLimitMs: view.timeLimitMs },
     });
   }
 
@@ -452,13 +467,15 @@ export function createSessionEngine({
     pause,
     appBackgrounded: pause,
     stop() {
-      if (RUNNING.includes(view.phase)) halt();
+      if (RUNNING.includes(view.phase)) halt({ keepIWasRight: true });
       else if (view.phase !== 'paused') return;
       showSummary();
     },
     iWasRight,
     closeSummary() {
-      if (view.phase === 'summary') setView({ phase: 'idle', summary: null });
+      if (view.phase !== 'summary') return;
+      closeIWasRightWindow();
+      setView({ phase: 'idle', summary: null });
     },
     getView: () => view,
     subscribe(listener) {

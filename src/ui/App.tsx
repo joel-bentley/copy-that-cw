@@ -58,7 +58,7 @@ export function App({ engine, progress }: Core) {
     );
   }
   if (view.phase === 'summary' && view.summary) {
-    return <SummaryScreen summary={view.summary} onDone={() => engine.closeSummary()} />;
+    return <SummaryScreen view={view} summary={view.summary} engine={engine} />;
   }
   return <Session view={view} engine={engine} />;
 }
@@ -92,13 +92,7 @@ function Session({ view, engine }: { view: ViewState; engine: SessionEngine }) {
           <span className="status">{status(view)}</span>
         )}
       </div>
-      <div className="i-was-right-slot">
-        {view.iWasRightAvailable && (
-          <button className="i-was-right" onClick={() => engine.iWasRight()}>
-            I was right
-          </button>
-        )}
-      </div>
+      <IWasRight view={view} engine={engine} />
       <div className="controls">
         {paused ? (
           <button className="play" onClick={() => engine.play()}>
@@ -117,7 +111,19 @@ function Session({ view, engine }: { view: ViewState; engine: SessionEngine }) {
   );
 }
 
-function SummaryScreen({ summary, onDone }: { summary: Summary; onDone: () => void }) {
+function IWasRight({ view, engine }: { view: ViewState; engine: SessionEngine }) {
+  return (
+    <div className="i-was-right-slot">
+      {view.iWasRightAvailable && (
+        <button className="i-was-right" onClick={() => engine.iWasRight()}>
+          I was right
+        </button>
+      )}
+    </div>
+  );
+}
+
+function SummaryScreen({ view, summary, engine }: { view: ViewState; summary: Summary; engine: SessionEngine }) {
   return (
     <main className="summary">
       <h1>Session done</h1>
@@ -128,7 +134,8 @@ function SummaryScreen({ summary, onDone }: { summary: Summary; onDone: () => vo
         Time limit {seconds(summary.startTimeLimitMs)} → {seconds(summary.endTimeLimitMs)}
       </p>
       {summary.weakest.length > 0 && <p className="weakest">Weakest: {summary.weakest.join(' ')}</p>}
-      <button className="play" onClick={onDone}>
+      <IWasRight view={view} engine={engine} />
+      <button className="play" onClick={() => engine.closeSummary()}>
         Done
       </button>
     </main>

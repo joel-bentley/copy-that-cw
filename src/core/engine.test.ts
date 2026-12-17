@@ -1313,6 +1313,45 @@ describe('session engine: "I was right"', () => {
     });
   });
 
+  it('a miss that ends the session can still be overturned from the summary', async () => {
+    const { device, engine, progress } = setup({ sessionLengthMs: 1 });
+    engine.play();
+    const ch = await nextTrial(device);
+    await device.clock.advance(3000); // miss, and the session's time is up
+    await device.audio.finish(); // buzz
+    await device.audio.finish(); // spoken answer
+    expect(engine.getView()).toMatchObject({
+      phase: 'summary',
+      iWasRightAvailable: true,
+      summary: { correct: 0, total: 1 },
+    });
+
+    engine.iWasRight();
+    expect(engine.getView()).toMatchObject({
+      phase: 'summary',
+      iWasRightAvailable: false,
+      summary: { correct: 1, total: 1, endTimeLimitMs: nextTimeLimit(3000, true) },
+    });
+    expect(progress.characterStats().find((s) => s.character === ch)).toMatchObject({ accuracy: 1 });
+    expect(device.storage.doc).toMatchObject({ timeLimitMs: nextTimeLimit(3000, true) });
+  });
+
+  it('on the summary, the button still goes away after about 1.5 s', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    await nextTrial(device);
+    await device.clock.advance(3000); // miss
+    engine.stop();
+    expect(engine.getView()).toMatchObject({ phase: 'summary', iWasRightAvailable: true });
+    await device.clock.advance(1500);
+    expect(engine.getView().iWasRightAvailable).toBe(false);
+    engine.iWasRight();
+    expect(engine.getView().summary).toMatchObject({ correct: 0, total: 1 });
+
+    engine.closeSummary();
+    expect(engine.getView()).toMatchObject({ phase: 'idle', iWasRightAvailable: false });
+  });
+
   it('never puts what the recognizer heard into the view', async () => {
     const { device, engine } = setup();
     const views: unknown[] = [];
