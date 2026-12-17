@@ -100,10 +100,11 @@ A–Z, 0–9, `.` `,` `/` `?` (41 in total), in three groups that can be switche
 - If the recognizer stops on its own (routine in Chrome; it didn't happen on iOS in testing), it restarts quietly. After about 3 failures in a row, the app pauses and shows a message such as "Speech recognition stopped – check connection, then press Play".
 
 ## Screens
-- **Home:** Play, the current time limit, and links to Stats and Settings.
-- **Session:** Play/Pause/Stop, a timer bar, the character shown large *after* the answer (never before), and "I was right".
-- **Summary:** number correct out of total, the time limit at the start and end, and the 3 weakest characters.
-- **Stats:** a grid of characters colored by strength, each showing accuracy and average response time. No charts or history in v1.
+The look is a "phosphor scope": green phosphor on a dark instrument panel (amber for a miss or a warning), monospace text, and a round CRT screen as the centrepiece. The app icon and status-bar colour match: green dots and dashes on black.
+- **Home:** readouts for the time limit, WPM and tone; the CRT with the title; Play; links to Stats and Settings.
+- **Session:** TX and RX lamps (lit while the tone plays and while listening for the answer), and a sweep round the CRT's edge as the timer. *After* the answer (never before), the character is shown large with its dots-and-dashes trace beneath it, and the screen turns green or amber. Then "I was right" and Play/Pause/Stop.
+- **Summary:** a terminal-style printout: number correct out of total, the time limit at the start and end, and the 3 weakest characters.
+- **Stats:** a matrix of characters lit by strength (brighter = stronger). Tapping one shows its trace, accuracy, average response time and strength in a panel above. No charts or history in v1.
 - **Settings** (saved between sessions):
   - Character speed: 5–40 WPM, default 20
   - Tone: 400–1000 Hz, default 600

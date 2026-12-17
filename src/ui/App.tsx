@@ -2,15 +2,14 @@ import { useState, useSyncExternalStore } from 'react';
 import type { Core } from '../core/app';
 import type { Problem, SessionEngine, Summary, ViewState } from '../core/engine';
 import type { Group } from '../core/forms';
+import { morseCode } from '../core/morse';
 import type { Progress } from '../core/progress';
 import { SETTING_RANGES, type SavedSettings } from '../core/savedState';
 import type { CharacterReport } from '../core/stats';
 
-const seconds = (ms: number) => (ms / 1000).toFixed(1) + ' s';
+// The "phosphor scope" look: a dark instrument panel with a round CRT screen as the centrepiece.
 
-function TimeLimit({ ms }: { ms: number }) {
-  return <p className="limit">Time limit {seconds(ms)}</p>;
-}
+const seconds = (ms: number) => (ms / 1000).toFixed(1) + ' s';
 
 const PROBLEM_MESSAGES: Record<Problem, string> = {
   'recognizer-stopped': 'Speech recognition stopped – check connection, then press Play',
@@ -23,9 +22,48 @@ const PROBLEM_MESSAGES: Record<Problem, string> = {
 function ProblemMessage({ problem }: { problem: Problem | null }) {
   return problem ? (
     <p className="problem" role="alert">
-      {PROBLEM_MESSAGES[problem]}
+      ⚠ {PROBLEM_MESSAGES[problem]}
     </p>
   ) : null;
+}
+
+/** A row of labelled instrument readouts. A boolean value is drawn as a lamp. */
+function Readouts({ items }: { items: [label: string, value: string | boolean][] }) {
+  return (
+    <div className="readouts">
+      {items.map(([label, value]) => (
+        <div key={label} className="readout">
+          <small>{label}</small>
+          {typeof value === 'boolean' ? <i className={value ? 'lamp on' : 'lamp'} /> : <b>{value}</b>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * A character's keying waveform: dit = 1 unit on, dah = 3, 1 unit off between elements; with no
+ * code, a flat line. Only ever drawn after the answer: during the tone it would give the answer away.
+ */
+function Trace({ code, className }: { code: string | null; className: string }) {
+  let d = 'M0 22 H100';
+  if (code) {
+    const u = 100 / (code.split('').reduce((n, s) => n + (s === '.' ? 1 : 3) + 1, 0) + 2);
+    let x = u * 1.5;
+    d = `M0 22 H${x}`;
+    for (const s of code) {
+      const w = (s === '.' ? 1 : 3) * u;
+      d += ` V8 H${x + w} V22`;
+      x += w + u;
+      d += ` H${x}`;
+    }
+    d += ' H100';
+  }
+  return (
+    <svg className={className} viewBox="0 0 100 30" preserveAspectRatio="none" aria-hidden="true">
+      <path d={d} />
+    </svg>
+  );
 }
 
 export function App({ engine, progress }: Core) {
@@ -39,20 +77,34 @@ export function App({ engine, progress }: Core) {
     return <SettingsScreen progress={progress} onBack={() => setScreen('home')} />;
   }
   if (view.phase === 'idle') {
+    const settings = progress.getSettings();
     return (
-      <main className="home">
-        <h1>Copy That</h1>
+      <main className="page home">
+        <Readouts
+          items={[
+            ['LIMIT', seconds(view.timeLimitMs)],
+            ['WPM', String(settings.wpm)],
+            ['TONE', String(settings.toneHz)],
+          ]}
+        />
+        <div className="crt">
+          <div className="graticule" />
+          <Trace code={null} className="trace idle" />
+          <div className="crt-text">
+            <h1>COPY THAT</h1>
+            <p>HEAD-COPY TRAINER</p>
+          </div>
+        </div>
         <ProblemMessage problem={view.problem} />
-        <button className="play" onClick={() => engine.play()}>
-          Play
+        <button className="btn big" onClick={() => engine.play()}>
+          ▶ PLAY
         </button>
-        <TimeLimit ms={view.timeLimitMs} />
-        <nav className="links">
-          <button className="link" onClick={() => setScreen('stats')}>
-            Stats
+        <nav className="row">
+          <button className="btn" onClick={() => setScreen('stats')}>
+            STATS
           </button>
-          <button className="link" onClick={() => setScreen('settings')}>
-            Settings
+          <button className="btn" onClick={() => setScreen('settings')}>
+            SETTINGS
           </button>
         </nav>
       </main>
@@ -67,57 +119,65 @@ export function App({ engine, progress }: Core) {
 function status(view: ViewState): string {
   switch (view.phase) {
     case 'starting':
-      return 'Starting…';
+      return 'STARTING…';
     case 'ready':
-      return 'Ready…';
+      return 'READY…';
     case 'playing':
-      return 'Listen';
+      return 'LISTEN';
     case 'listening':
-      return 'Say it';
+      return 'SAY IT';
     case 'paused':
-      return 'Paused';
+      return 'PAUSED';
     default:
       return '';
   }
 }
 
-/** Empties over the time limit while the app listens for an answer (a CSS animation, restarted each trial). */
-function TimerBar({ bar }: { bar: ViewState['timerBar'] }) {
-  return (
-    <div className="timer-bar" aria-hidden="true">
-      {bar && <div key={bar.trial} className="timer-bar-fill" style={{ animationDuration: `${bar.durationMs}ms` }} />}
-    </div>
-  );
-}
-
 function Session({ view, engine }: { view: ViewState; engine: SessionEngine }) {
   const { answer } = view;
   const paused = view.phase === 'paused';
+  const transmitting = view.phase === 'playing';
+  const crtState = answer ? (answer.correct ? 'correct' : 'miss') : transmitting ? 'transmitting' : '';
   return (
-    <main className="session">
-      <TimeLimit ms={view.timeLimitMs} />
-      <TimerBar bar={view.timerBar} />
+    <main className="page session">
+      <Readouts
+        items={[
+          ['LIMIT', seconds(view.timeLimitMs)],
+          ['TX', transmitting],
+          ['RX', view.phase === 'listening'],
+        ]}
+      />
       <ProblemMessage problem={view.problem} />
-      <div className="stage">
+      <div className={`crt ${crtState}`}>
+        <div className="graticule" />
+        {/* Sweeps round the screen's edge over the time limit (a CSS animation, restarted each trial). */}
+        {view.timerBar && (
+          <div key={view.timerBar.trial} className="sweep" style={{ animationDuration: `${view.timerBar.durationMs}ms` }} />
+        )}
         {answer ? (
-          <span className={answer.correct ? 'answer correct' : 'answer miss'}>{answer.character}</span>
+          <div className="answer" key={`${answer.character} ${answer.correct}`}>
+            <span>{answer.character}</span>
+            <Trace code={morseCode(answer.character)} className="trace" />
+          </div>
         ) : (
-          <span className="status">{status(view)}</span>
+          <div className="crt-text">
+            <p className="status">{status(view)}</p>
+          </div>
         )}
       </div>
       <IWasRight view={view} engine={engine} />
-      <div className="controls">
+      <div className="row">
         {paused ? (
-          <button className="play" onClick={() => engine.play()}>
-            Play
+          <button className="btn big" onClick={() => engine.play()}>
+            ▶ PLAY
           </button>
         ) : (
-          <button className="pause" onClick={() => engine.pause()}>
-            Pause
+          <button className="btn big" onClick={() => engine.pause()}>
+            ❚❚ PAUSE
           </button>
         )}
-        <button className="stop" onClick={() => engine.stop()}>
-          Stop
+        <button className="btn big dim" onClick={() => engine.stop()}>
+          ■ STOP
         </button>
       </div>
     </main>
@@ -128,8 +188,8 @@ function IWasRight({ view, engine }: { view: ViewState; engine: SessionEngine })
   return (
     <div className="i-was-right-slot">
       {view.iWasRightAvailable && (
-        <button className="i-was-right" onClick={() => engine.iWasRight()}>
-          I was right
+        <button className="btn amber" onClick={() => engine.iWasRight()}>
+          I WAS RIGHT
         </button>
       )}
     </div>
@@ -137,52 +197,78 @@ function IWasRight({ view, engine }: { view: ViewState; engine: SessionEngine })
 }
 
 function SummaryScreen({ view, summary, engine }: { view: ViewState; summary: Summary; engine: SessionEngine }) {
+  const percent = summary.total ? Math.round((summary.correct / summary.total) * 100) : 0;
+  const lines = [
+    '> SESSION COMPLETE',
+    `> COPIED ........ ${summary.correct}/${summary.total}  (${percent}%)`,
+    `> LIMIT ......... ${seconds(summary.startTimeLimitMs)} → ${seconds(summary.endTimeLimitMs)}`,
+    ...(summary.weakest.length > 0 ? [`> WEAKEST ....... ${summary.weakest.join('  ')}`] : []),
+  ];
   return (
-    <main className="summary">
-      <h1>Session done</h1>
-      <p className="score">
-        {summary.correct} / {summary.total} correct
-      </p>
-      <p className="limit">
-        Time limit {seconds(summary.startTimeLimitMs)} → {seconds(summary.endTimeLimitMs)}
-      </p>
-      {summary.weakest.length > 0 && <p className="weakest">Weakest: {summary.weakest.join(' ')}</p>}
+    <main className="page summary">
+      <h1 className="visually-hidden">Session done</h1>
+      <pre className="printout">
+        {/* Keyed by content, so an "I was right" on the summary reprints the changed line. */}
+        {lines.map((line, i) => (
+          <span key={line} style={{ animationDelay: `${i * 180}ms` }}>
+            {line + '\n'}
+          </span>
+        ))}
+        <span className="cursor" style={{ animationDelay: `${lines.length * 180}ms` }}>
+          {'> _'}
+        </span>
+      </pre>
       <IWasRight view={view} engine={engine} />
-      <button className="play" onClick={() => engine.closeSummary()}>
-        Done
+      <button className="btn big" onClick={() => engine.closeSummary()}>
+        DONE
       </button>
     </main>
   );
 }
 
-/** Red (weak) through amber to green (strong). */
-const strengthColor = (strength: number) => `hsl(${Math.round(strength * 120)} 70% 42%)`;
+const percentOrDash = (x: number | null) => (x === null ? '—' : `${Math.round(x * 100)}%`);
 
+/** A matrix of characters lit by strength; tapping one shows its details in the panel above. */
 function StatsScreen({ stats, onBack }: { stats: CharacterReport[]; onBack: () => void }) {
+  const [selected, setSelected] = useState(() => stats.find((s) => s.tried)?.character ?? stats[0].character);
+  const s = stats.find((x) => x.character === selected)!;
   return (
-    <main className="stats">
-      <h1>Stats</h1>
-      <ul className="stats-grid">
-        {stats.map((s) => (
-          <li
-            key={s.character}
-            className={s.tried ? 'cell' : 'cell untried'}
-            style={s.strength === null ? undefined : { background: strengthColor(s.strength) }}
-          >
-            <span className="cell-char">{s.character}</span>
-            <span className="cell-detail">{s.accuracy === null ? '—' : `${Math.round(s.accuracy * 100)}%`}</span>
-            <span className="cell-detail">{s.averageResponseMs === null ? '—' : seconds(s.averageResponseMs)}</span>
+    <main className="page stats">
+      <h1 className="visually-hidden">Stats</h1>
+      <section className="inspect" aria-live="polite">
+        <span className="inspect-char">{s.character}</span>
+        <Trace code={morseCode(s.character)} className="trace small" />
+        <Readouts
+          items={[
+            ['ACCURACY', percentOrDash(s.accuracy)],
+            ['AVG TIME', s.averageResponseMs === null ? '—' : seconds(s.averageResponseMs)],
+            ['STRENGTH', percentOrDash(s.strength)],
+          ]}
+        />
+      </section>
+      <ul className="matrix">
+        {stats.map((x) => (
+          <li key={x.character}>
+            <button
+              className={x.tried ? '' : 'untried'}
+              aria-pressed={x.character === selected}
+              style={{ ['--strength' as string]: x.strength ?? 0 }}
+              onClick={() => setSelected(x.character)}
+            >
+              {x.character}
+            </button>
           </li>
         ))}
       </ul>
-      <button className="play" onClick={onBack}>
-        Back
+      <p className="legend">BRIGHTER = STRONGER · TAP A CHARACTER</p>
+      <button className="btn" onClick={onBack}>
+        ◀ BACK
       </button>
     </main>
   );
 }
 
-const GROUP_LABELS: Record<Group, string> = { letters: 'Letters', numbers: 'Numbers', symbols: 'Symbols' };
+const GROUP_LABELS: Record<Group, string> = { letters: 'LETTERS', numbers: 'NUMBERS', symbols: 'SYMBOLS' };
 
 function SettingsScreen({ progress, onBack }: { progress: Progress; onBack: () => void }) {
   const [settings, setSettings] = useState<SavedSettings>(() => progress.getSettings());
@@ -192,56 +278,57 @@ function SettingsScreen({ progress, onBack }: { progress: Progress; onBack: () =
   const [revision, setRevision] = useState(0);
 
   return (
-    <main className="settings">
-      <h1>Settings</h1>
-      <section>
+    <main className="page settings">
+      <h1 className="visually-hidden">Settings</h1>
+      <section className="knobs">
         <RangeSetting
-          label="Character speed"
+          label="SPEED"
           unit="WPM"
           value={settings.wpm}
           range={SETTING_RANGES.wpm}
           onChange={(wpm) => change({ wpm })}
         />
         <RangeSetting
-          label="Tone"
-          unit="Hz"
+          label="TONE"
+          unit="HZ"
           step={10}
           value={settings.toneHz}
           range={SETTING_RANGES.toneHz}
           onChange={(toneHz) => change({ toneHz })}
         />
         <RangeSetting
-          label="Session length"
-          unit="min"
+          label="SESSION"
+          unit="MIN"
           value={settings.sessionMinutes}
           range={SETTING_RANGES.sessionMinutes}
           onChange={(sessionMinutes) => change({ sessionMinutes })}
         />
-        <fieldset className="groups">
-          <legend>Characters</legend>
-          {(Object.keys(GROUP_LABELS) as Group[]).map((g) => {
-            const on = settings.groups.includes(g);
-            const locked = on && !progress.canTurnOffGroup(settings, g);
-            return (
-              <label key={g}>
-                <input
-                  type="checkbox"
-                  role="switch"
-                  checked={on}
-                  disabled={locked}
-                  onChange={(e) => toggleGroup(g, e.target.checked)}
-                />
-                {GROUP_LABELS[g]}
-              </label>
-            );
-          })}
-        </fieldset>
       </section>
+      <fieldset className="groups">
+        <legend className="visually-hidden">Characters</legend>
+        {(Object.keys(GROUP_LABELS) as Group[]).map((g) => {
+          const on = settings.groups.includes(g);
+          const locked = on && !progress.canTurnOffGroup(settings, g);
+          return (
+            <button
+              key={g}
+              role="switch"
+              aria-checked={on}
+              className="group-toggle"
+              disabled={locked}
+              onClick={() => toggleGroup(g, !on)}
+            >
+              <i className={on ? 'lamp on' : 'lamp'} />
+              {GROUP_LABELS[g]}
+            </button>
+          );
+        })}
+      </fieldset>
 
       <MishearingList key={revision} progress={progress} />
 
-      <section>
-        <h2>Progress</h2>
+      <section className="panel-section">
+        <h2>PROGRESS</h2>
         <ResetProgress
           onReset={() => {
             progress.resetProgress();
@@ -250,8 +337,8 @@ function SettingsScreen({ progress, onBack }: { progress: Progress; onBack: () =
         />
       </section>
 
-      <button className="play" onClick={onBack}>
-        Back
+      <button className="btn" onClick={onBack}>
+        ◀ BACK
       </button>
     </main>
   );
@@ -267,25 +354,25 @@ function MishearingList({ progress }: { progress: Progress }) {
   };
 
   return (
-    <section className="aliases">
-      <h2>Accepted mishearings</h2>
-      <p className="aliases-note">Words the recognizer hears that count as the character.</p>
+    <section className="panel-section aliases">
+      <h2>ACCEPTED MISHEARINGS</h2>
+      <p className="note">Words the recognizer hears that count as the character.</p>
       {suggestions.length > 0 && (
         <ul className="alias-suggestions" aria-label="Suggestions">
           {suggestions.map((s) => (
             <li key={`${s.character} ${s.word}`}>
               <span>
-                “{s.word}” → <strong>{s.character}</strong>, corrected {s.count} times
+                “{s.word}” → {s.character}, corrected {s.count} times
               </span>
-              <button className="alias-add" onClick={() => act(() => progress.addAlias(s.character, s.word))}>
-                Add
+              <button className="btn small amber" onClick={() => act(() => progress.addAlias(s.character, s.word))}>
+                + ADD
               </button>
             </li>
           ))}
         </ul>
       )}
       {list.length === 0 ? (
-        <p className="aliases-note">None.</p>
+        <p className="note">None.</p>
       ) : (
         <dl className="alias-list">
           {list.map(({ character, aliases }) => (
@@ -300,7 +387,7 @@ function MishearingList({ progress }: { progress: Progress }) {
                       aria-label={`Remove “${word}” for ${character}`}
                       onClick={() => act(() => progress.removeAlias(character, word))}
                     >
-                      ×
+                      ✕
                     </button>
                   </span>
                 ))}
@@ -322,11 +409,12 @@ function RangeSetting(props: {
   onChange: (value: number) => void;
 }) {
   return (
-    <label className="setting">
-      <span>{props.label}</span>
-      <span className="setting-value">
-        {props.value} {props.unit}
-      </span>
+    <label className="knob">
+      <small>{props.label}</small>
+      <b>
+        {props.value}
+        <i>{props.unit}</i>
+      </b>
       <input
         type="range"
         min={props.range.min}
@@ -346,26 +434,26 @@ function ResetProgress({ onReset }: { onReset: () => void }) {
       <div className="reset-confirm" role="alertdialog" aria-label="Reset progress">
         <p>Clear all character stats, the time limit and the “I was right” log? Settings and aliases are kept.</p>
         <button
-          className="reset confirm"
+          className="btn danger solid"
           onClick={() => {
             onReset();
             setState('done');
           }}
         >
-          Reset
+          RESET
         </button>
-        <button className="link" onClick={() => setState('idle')}>
-          Cancel
+        <button className="btn" onClick={() => setState('idle')}>
+          CANCEL
         </button>
       </div>
     );
   }
   return (
     <>
-      <button className="reset" onClick={() => setState('confirming')}>
-        Reset progress
+      <button className="btn danger" onClick={() => setState('confirming')}>
+        RESET PROGRESS
       </button>
-      {state === 'done' && <p className="limit">Progress reset.</p>}
+      {state === 'done' && <p className="note">Progress reset.</p>}
     </>
   );
 }

@@ -1,11 +1,11 @@
 import { crc32, deflateSync } from 'node:zlib';
 
-export const ICON_BACKGROUND = '#1d4ed8';
-const BACKGROUND: Rgb = [0x1d, 0x4e, 0xd8];
-const FOREGROUND: Rgb = [0xff, 0xff, 0xff];
+export const ICON_BACKGROUND = '#050806';
+const BACKGROUND: Rgb = [0x05, 0x08, 0x06];
+const FOREGROUND: Rgb = [0x39, 0xff, 0x7a];
 type Rgb = [number, number, number];
 
-// "C" in Morse (dah dit dah dit), drawn as white pills on blue, measured in dit units.
+// "C" in Morse (dah dit dah dit), drawn as phosphor-green pills on black, measured in dit units.
 const C_ELEMENTS = [3, 1, 3, 1];
 const UNITS = C_ELEMENTS.reduce((sum, len) => sum + len, 0) + (C_ELEMENTS.length - 1);
 // Width of the mark as a fraction of the icon: inside the 80% safe zone of a maskable icon.
