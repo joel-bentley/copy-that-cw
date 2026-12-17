@@ -35,6 +35,7 @@ export interface RecognitionResult {
 export type RecognizerError =
   | { kind: 'unavailable' } // no speech recognition (e.g. Dictation off)
   | { kind: 'not-allowed' } // mic / speech permission refused
+  | { kind: 'no-speech' } // heard nothing for a while: routine, not a failure
   | { kind: 'other'; message: string };
 
 export interface Recognizer {

@@ -48,6 +48,7 @@ const PHRASE_BOOST = 5;
 
 function toError(code: string, message?: string): RecognizerError {
   if (code === 'not-allowed') return { kind: 'not-allowed' };
+  if (code === 'no-speech') return { kind: 'no-speech' };
   // iOS reports Dictation turned off as service-not-allowed; Chrome uses it when speech
   // recognition is disabled. Either way this device can't recognize speech.
   if (code === 'service-not-allowed' || code === 'language-not-supported') return { kind: 'unavailable' };

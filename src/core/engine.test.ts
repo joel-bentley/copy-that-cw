@@ -723,6 +723,48 @@ describe('session engine: recognizer resilience', () => {
     expect(engine.getView()).toMatchObject({ phase: 'paused', problem: 'recognizer-stopped' });
   });
 
+  it('a recognizer that stops after listening for a while (routine on Android) never pauses the session', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    await nextTrial(device);
+    for (let i = 0; i < 6; i++) {
+      await device.clock.advance(6000);
+      if (i % 2) device.recognizer.emitError({ kind: 'no-speech' });
+      device.recognizer.emitEnded();
+      expect(engine.getView().problem).toBeNull();
+      expect(device.recognizer.running).toBe(true);
+    }
+    expect(engine.getView().phase).not.toBe('paused');
+  });
+
+  it('a stop after a normal stretch of listening breaks a run of failures', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    await nextTrial(device);
+    device.recognizer.emitEnded();
+    device.recognizer.emitEnded();
+    await device.clock.advance(6000);
+    device.recognizer.emitEnded(); // routine
+    device.recognizer.emitEnded();
+    device.recognizer.emitEnded();
+    expect(engine.getView().problem).toBeNull();
+    device.recognizer.emitEnded();
+    expect(engine.getView()).toMatchObject({ phase: 'paused', problem: 'recognizer-stopped' });
+  });
+
+  it('errors count as failures however long the recognizer ran first', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    await nextTrial(device);
+    for (let i = 0; i < 3; i++) {
+      expect(engine.getView().problem).toBeNull();
+      await device.clock.advance(6000);
+      device.recognizer.emitError({ kind: 'other', message: 'network' });
+      device.recognizer.emitEnded();
+    }
+    expect(engine.getView()).toMatchObject({ phase: 'paused', problem: 'recognizer-stopped' });
+  });
+
   it('pausing resets the failure count', async () => {
     const { device, engine } = setup();
     engine.play();

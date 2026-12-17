@@ -31,8 +31,13 @@ export const READY_MS = 1000;
 export const GRACE_MS = 2500;
 /** How long the "I was right" button shows after a miss. */
 export const I_WAS_RIGHT_MS = 1500;
-/** The recognizer ending this many times in a row (no result in between) pauses the session. */
+/** The recognizer failing this many times in a row (no result in between) pauses the session. */
 export const MAX_RECOGNIZER_FAILURES = 3;
+/**
+ * The recognizer ending this soon after it started, with nothing heard, is a failure. Ending after
+ * longer is routine (Android stops after a stretch of silence) and breaks a run of failures.
+ */
+export const QUICK_END_MS = 2000;
 /** Pause after feedback before the next character. */
 export const NEXT_TRIAL_DELAY_MS = 800;
 
@@ -162,7 +167,15 @@ export function createSessionEngine({
   // The miss that "I was right" can overturn, while its window is open.
   let overturnable: { limitBeforeMs: number; heard: string } | null = null;
   let iWasRightTimer: TimerId | null = null;
-  let recognizerFailures = 0; // recognizer ends since the last result
+  let recognizerFailures = 0; // failed recognizer runs in a row, since the last result
+  let recognizerStartedMs = 0; // when the recognizer was last (re)started
+  let recognizerErrored = false; // it reported an error (other than hearing nothing) since then
+
+  function startRecognizer() {
+    recognizerStartedMs = clock.now();
+    recognizerErrored = false;
+    recognizer.start();
+  }
 
   // A reset (from Settings, on Home) changes the time limit Home shows.
   progress.subscribe(() => {
@@ -308,7 +321,7 @@ export function createSessionEngine({
       recognizer.onError(onRecognizerError),
       mic.onVoiceOnset(onVoiceOnset),
     ];
-    recognizer.start();
+    startRecognizer();
     if (s !== session) return; // it couldn't start (setupFailed has run)
     // A refused mic can't drill (the recognizer needs it too). Without a mic level meter
     // for any other reason, answers are timed by recognition instead of voice onset.
@@ -375,24 +388,28 @@ export function createSessionEngine({
   }
 
   /**
-   * The recognizer stopped on its own (routine in Chrome): start it again quietly. If it keeps
-   * stopping with nothing heard in between, it isn't working: pause and say so.
-   * (An error is always followed by "ended", so errors aren't counted separately.)
+   * The recognizer stopped on its own (routine in Chrome and on Android): start it again quietly.
+   * A run that reported an error, or ended quickly with nothing heard, failed; if it keeps failing,
+   * it isn't working: pause and say so. (An error is always followed by "ended", so errors are
+   * counted here.)
    */
   function onRecognizerEnded() {
-    if (++recognizerFailures >= MAX_RECOGNIZER_FAILURES) {
+    const failed = recognizerErrored || clock.now() - recognizerStartedMs < QUICK_END_MS;
+    recognizerFailures = failed ? recognizerFailures + 1 : 0;
+    if (recognizerFailures >= MAX_RECOGNIZER_FAILURES) {
       halt();
       setView({ phase: 'paused', problem: 'recognizer-stopped', answer: null });
       return;
     }
     tracker.recognizerRestarted();
-    recognizer.start();
+    startRecognizer();
   }
 
   function onRecognizerError(error: RecognizerError) {
     if (error.kind === 'unavailable') setupFailed('speech-unavailable');
     else if (error.kind === 'not-allowed') setupFailed('mic-denied');
-    // Other errors are followed by "ended", which restarts and counts failures.
+    // Other errors are followed by "ended", which restarts and counts the failure.
+    else if (error.kind === 'other') recognizerErrored = true;
   }
 
   /**
