@@ -3,8 +3,8 @@
 //
 //   npm run spoken-answers
 //
-// Needs python3 (with venv) and ffmpeg. Piper TTS and its en_US-ljspeech-high voice (public
-// domain) are downloaded into .cache/spoken-answers/ (git-ignored) on the first run.
+// Needs python3 (with venv) and ffmpeg. Piper TTS and its en_US-amy-medium voice are downloaded
+// into .cache/spoken-answers/ (git-ignored) on the first run.
 // Every clip is trimmed of leading and trailing silence, evened out to about -15.5 LUFS (the
 // loudness of the recorded Bravo tested on the iPhone), and written as mono 22.05 kHz 48 kbps MP3.
 // Listen to every clip after making them: where Piper says a word wrong, add a spelling to
@@ -20,12 +20,11 @@ const OUT_DIR = join(ROOT, 'src/browser/spoken-answers');
 const CACHE = join(ROOT, '.cache/spoken-answers');
 const VENV = join(CACHE, 'venv');
 const PIPER_TTS = 'piper-tts==1.9.2';
-const VOICE_BASE = 'https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/ljspeech/high/';
-// The voice files, checked by SHA-256. The voice's model card (MODEL_CARD, next to them on
-// Hugging Face) gives the LJ Speech dataset's licence: public domain.
+const VOICE_BASE = 'https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/amy/medium/';
+// The voice files, checked by SHA-256. The voice's licence is unclear: see ADR 0002.
 const VOICE: Readonly<Record<string, string>> = {
-  'en_US-ljspeech-high.onnx': '5d4f08ba6a2a48c44592eed3ce56bf85e9de3dd4e20df90541ae68a8310c029a',
-  'en_US-ljspeech-high.onnx.json': '7e1f4634af596d83cca997fb7a931ba80b70f8a316a2655ee69c55365e0ace14',
+  'en_US-amy-medium.onnx': 'b3a6e47b57b8c7fbe6a0ce2518161a50f59a9cdd8a50835c02cb02bdd6206c18',
+  'en_US-amy-medium.onnx.json': '95a23eb4d42909d38df73bb9ac7f45f597dbfcde2d1bf9526fdeaf5466977d77',
 };
 
 /** Target integrated loudness (LUFS), and how close to it a clip must come. */
@@ -35,10 +34,13 @@ const TOLERANCE_LU = 0.5;
 const LIMIT = 0.8;
 
 /**
- * What Piper is given in place of the spoken answer, where it says the word wrong.
- * For Piper only: the app's spoken answers (`spokenAnswer()`) don't change.
+ * What Piper is given in place of the spoken answer, where it says the word wrong: a spelling,
+ * or espeak phonemes in [[ ]]. For Piper only: the app's spoken answers (`spokenAnswer()`) don't
+ * change.
  */
-const PIPER_SPELLING: Readonly<Record<string, string>> = {};
+const PIPER_SPELLING: Readonly<Record<string, string>> = {
+  R: '[[ ɹˈoʊmiːoʊ ]]', // "Romeo" came out as "Romeho"
+};
 
 function run(cmd: string, args: string[], input?: string): string {
   const r = spawnSync(cmd, args, { input, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
@@ -63,7 +65,7 @@ async function voice(): Promise<string> {
       throw new Error(`${file}: unexpected SHA-256 (deleted; run again to download it again)`);
     }
   }
-  return join(CACHE, 'en_US-ljspeech-high.onnx');
+  return join(CACHE, 'en_US-amy-medium.onnx');
 }
 
 function piper(): string {

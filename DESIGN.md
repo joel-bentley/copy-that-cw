@@ -52,9 +52,9 @@ A–Z, 0–9, `.` `,` `/` `?` (41 in total), in three groups that can be switche
    - The first new partial result that names a character ends the trial: correct if it is the played character, wrong if it is any other character.
 5. **Correct:** a pleasant two-note chime, generated with Web Audio.
 6. **Wrong or timeout:** the spoken answer plays straight away: a recording of the character's name ("Bravo", "Nine", "Question mark"), played through Web Audio. The character is **not** replayed. The next trial waits until the spoken answer has finished.
-   - One clip per character, made with Piper TTS and its public-domain `en_US-ljspeech-high` voice by `scripts/spoken-answers.ts` (`npm run spoken-answers`). The clips are committed in `src/browser/spoken-answers/`, so the build doesn't need Piper.
+   - One clip per character, made with Piper TTS and its `en_US-amy-medium` voice (see ADR 0002) by `scripts/spoken-answers.ts` (`npm run spoken-answers`). The clips are committed in `src/browser/spoken-answers/`, so the build doesn't need Piper.
    - Each clip is trimmed of silence and evened out to about -15.5 LUFS, about as loud as the tone. Mono, 22.05 kHz, 48 kbps MP3.
-   - Where Piper says a word wrong, the script gives Piper a different spelling. The spoken answer itself doesn't change.
+   - Where Piper says a word wrong, the script gives Piper a different spelling, or the phonemes to say. The spoken answer itself doesn't change.
 7. After a miss, an **"I was right"** button shows for about 1.5 s. Pressing it changes the result to correct and reverses the time-limit change. The correction is logged on the device without telling the user. What the recognizer heard is never shown during a drill.
 8. Next character.
 
