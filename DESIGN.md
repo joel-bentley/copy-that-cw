@@ -50,7 +50,7 @@ A–Z, 0–9, `.` `,` `/` `?` (41 in total), in three groups that can be switche
    - If a result is rewritten (e.g. "How" → "N"), it counts as new speech.
    - A final result for an earlier result, with no interim results in this trial, is a late leftover and is ignored.
    - The first new partial result that names a character ends the trial: correct if it is the played character, wrong if it is any other character.
-5. **Correct:** a pleasant two-note chime, generated with Web Audio.
+5. **Correct:** a short chime generated with Web Audio: a quick rising triad (C6, E6, G6) of struck triangle-wave notes that ring out, about 0.4 s. It is meant to sound nothing like a Morse element, which is a flat sine tone.
 6. **Wrong or timeout:** the spoken answer plays straight away: a recording of the character's name ("Bravo", "Nine", "Question mark"), played through Web Audio. The character is **not** replayed. The next trial waits until the spoken answer has finished.
    - One clip per character, made with Piper TTS and its `en_US-amy-medium` voice (see ADR 0002) by `scripts/spoken-answers.ts` (`npm run spoken-answers`). The clips are committed in `src/browser/spoken-answers/`, so the build doesn't need Piper.
    - Each clip is trimmed of silence and evened out to about -15.5 LUFS, about as loud as the tone. Mono, 22.05 kHz, 48 kbps MP3.

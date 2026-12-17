@@ -70,6 +70,35 @@ function playTones(tones: { startS: number; durationS: number; hz: number }[]) {
   });
 }
 
+/**
+ * One struck note: a 4 ms attack to `peak`, then an exponential decay that falls about
+ * 60 dB over `decayS`. Resolves when the note stops.
+ */
+function playStruck({ startS, hz, decayS, peak }: { startS: number; hz: number; decayS: number; peak: number }) {
+  const ac = audioContext();
+  const osc = ac.createOscillator();
+  const gain = ac.createGain();
+  osc.type = 'triangle';
+  osc.frequency.value = hz;
+  const attackS = 0.004;
+  const s = ac.currentTime + LEAD_S + startS;
+  gain.gain.setValueAtTime(0, s);
+  gain.gain.linearRampToValueAtTime(peak, s + attackS);
+  gain.gain.setTargetAtTime(0, s + attackS, decayS / 6.9);
+  osc.connect(gain).connect(ac.destination);
+  osc.start(s);
+  osc.stop(s + attackS + decayS);
+  active.add(osc);
+  return new Promise<void>((resolve) => {
+    osc.onended = () => {
+      active.delete(osc);
+      osc.disconnect();
+      gain.disconnect();
+      resolve();
+    };
+  });
+}
+
 export function createBrowserAudio(): Audio {
   return {
     prepare() {
@@ -83,11 +112,11 @@ export function createBrowserAudio(): Audio {
       return playTones(tones.map((t) => ({ startS: t.startMs / 1000, durationS: t.durationMs / 1000, hz })));
     },
     playChime() {
-      // Two rising notes (E5 → A5).
-      return playTones([
-        { startS: 0, durationS: 0.1, hz: 659 },
-        { startS: 0.12, durationS: 0.16, hz: 880 },
-      ]);
+      // A quick rising triad (C6 E6 G6) of struck triangle-wave notes that ring out, so it
+      // doesn't sound like a Morse element (a flat sine tone).
+      return Promise.all(
+        [1047, 1319, 1568].map((hz, i) => playStruck({ startS: i * 0.06, hz, decayS: 0.3, peak: 0.18 })),
+      ).then(() => undefined);
     },
     playSpokenAnswer(ch) {
       const buffer = spokenAnswerClip(ch);

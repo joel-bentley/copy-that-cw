@@ -14,7 +14,7 @@ export interface Audio {
   prepare(): void;
   /** Play a character's Morse tone. Resolves when the tone has finished sounding. */
   playCharacter(ch: string, wpm: number, hz: number): Promise<void>;
-  /** Two-note "correct" chime. Resolves when finished. */
+  /** The "correct" chime. Resolves when finished. */
   playChime(): Promise<void>;
   /**
    * Fetch and decode the spoken answers (a recorded clip per character). Resolves once they are
