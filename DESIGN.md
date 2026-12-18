@@ -4,6 +4,7 @@ A personal app for learning to copy Morse code in your head. It plays one charac
 
 ## Platform & stack
 - **Installable web app (PWA)**, mainly for **iPhone Safari (iOS 26) with Bluetooth AirPods**. Chrome on an Android tablet is a secondary target.
+- **Designed to be used with headphones**, and hands-free: every answer, and overturning a miss, can be done by voice. With speakers, each spoken answer reaches the mic and looks like the user starting to speak, so after every miss the app waits up to the grace period for "right" before the next character, and misses get slower. Speakers can't cause a false overturn, because no spoken answer sounds like "right". Revisit this if the app is shared with people who use speakers.
 - React + Vite + TypeScript, hosted on **GitHub Pages** from a public repo (https://joel-bentley.github.io/copy-that-cw/) and deployed automatically on push by a GitHub Action. HTTPS is required for microphone access.
 - A service worker caches the app's files, the spoken-answer clips included, so it loads instantly and works offline.
 - **Speech recognition:** `webkitSpeechRecognition`, continuous, with interim results.
@@ -45,7 +46,7 @@ A–Z, 0–9, `.` `,` `/` `?` (41 in total), in three groups that can be switche
    - The first ~120 ms after the tone are ignored, because of echo from the tone.
    - The onset must fall within the time limit.
    - The recognizer then has a grace period of about 2.5 s to report *what* was said. The onset only counts if a matching word follows, so a cough doesn't count as an answer.
-4. Recognition runs continuously for the whole session. Anything heard while the app is making sound (tones, the chime or the spoken answer) is ignored. Only words that are **new since the tone ended** count:
+4. Recognition runs continuously for the whole session. Anything heard while the app is making sound (tones, the chime or the spoken answer) is ignored, with one exception: "right" during a miss's overturn window, the spoken answer included (step 7). Only words that are **new since the tone ended** count:
    - If a result grows (e.g. "Kilo" → "Kilo Delta"), only the added words count.
    - If a result is rewritten (e.g. "How" → "N"), it counts as new speech.
    - A final result for an earlier result, with no interim results in this trial, is a late leftover and is ignored.
@@ -55,7 +56,11 @@ A–Z, 0–9, `.` `,` `/` `?` (41 in total), in three groups that can be switche
    - One clip per character, made with Piper TTS and its `en_US-amy-medium` voice (see ADR 0002) by `scripts/spoken-answers.ts` (`npm run spoken-answers`). The clips are committed in `src/browser/spoken-answers/`, so the build doesn't need Piper.
    - Each clip is trimmed of silence and evened out to about -15.5 LUFS, about as loud as the tone. Mono, 22.05 kHz, 48 kbps MP3.
    - Where Piper says a word wrong, the script gives Piper a different spelling, or the phonemes to say. The spoken answer itself doesn't change.
-7. After a miss, an **"I was right"** button shows for about 1.5 s. Pressing it changes the result to correct and reverses the time-limit change. The correction is logged on the device without telling the user. What the recognizer heard is never shown during a drill.
+7. After a miss comes its **overturn window**, from the miss until the next character starts. During it, an **"I was right"** button shows, and **saying "right"** does the same (anywhere in what is said: "right", "I was right", "that's right"). Repeating the character, or any other word, doesn't. Either way, the result changes to correct and the time-limit change is reversed. The correction is logged on the device without telling the user. What the recognizer heard is never shown during a drill.
+   - "Right" counts from the miss onward, including while the spoken answer plays. It is also passed to the recognizer as a hint, where `phrases` is supported.
+   - If the mic hears the user start speaking during the window, the next character waits for the recognizer, up to the grace period (about 2.5 s) from that onset. Otherwise the pace is unchanged. Without a mic level meter, "right" counts only if it is recognized before the next character.
+   - A spoken "right" plays the correct chime (after the spoken answer, if that is still playing), then the usual pause before the next character.
+   - On the last trial of a session, the window, including the wait, comes before the summary. If the session ends during the window (time up, or Stop), the button stays on the summary for about 1.5 s.
 8. Next character.
 
 ## Accepted answers

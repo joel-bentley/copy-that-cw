@@ -644,6 +644,7 @@ describe('session engine: devices-ready gate', () => {
     await device.clock.advance(engine.getView().timeLimitMs); // a timeout, ending at 4 s on the session clock
     expect(engine.getView().phase).toBe('feedback');
     while (device.audio.playing) await device.audio.finish();
+    await device.clock.advance(800); // the miss's overturn window
     expect(engine.getView().phase).toBe('summary'); // ...and by then it is
   });
 
@@ -1560,21 +1561,25 @@ describe('session engine: "I was right"', () => {
     expect(reloaded.characterStats().find((s) => s.character === ch)).toMatchObject({ tried: true, accuracy: 1 });
   });
 
-  it('the button goes away after about 1.5 s, and pressing then does nothing', async () => {
-    const { device, engine } = setup();
+  it('the button stays until the next character starts, however long the spoken answer, and pressing then does nothing', async () => {
+    const { device, engine } = setup({ sessionLengthMs: 3_600_000 });
     engine.play();
     const ch = await nextTrial(device);
     await device.clock.advance(3000); // miss
-    await device.clock.advance(1499);
+    await device.clock.advance(5000); // a long spoken answer
+    expect(engine.getView().iWasRightAvailable).toBe(true);
+    await device.audio.finish();
+    await device.clock.advance(799);
     expect(engine.getView().iWasRightAvailable).toBe(true);
     await device.clock.advance(1);
+    expect(device.audio.playing?.kind).toBe('character');
     expect(engine.getView().iWasRightAvailable).toBe(false);
 
     const afterMiss = engine.getView().timeLimitMs;
     engine.iWasRight();
-    expect(engine.getView().answer).toMatchObject({ character: ch, correct: false });
     expect(engine.getView().timeLimitMs).toBe(afterMiss);
     expect(device.storage.doc).toMatchObject({ iWasRightLog: [] });
+    expect(savedProgress(device.storage.doc).characterStats().find((s) => s.character === ch)).toMatchObject({ accuracy: 0 });
   });
 
   it('is not offered after a correct answer', async () => {
@@ -1671,6 +1676,8 @@ describe('session engine: "I was right"', () => {
     const ch = await nextTrial(device);
     await device.clock.advance(3000); // miss, and the session's time is up
     await device.audio.finish(); // spoken answer
+    expect(engine.getView()).toMatchObject({ phase: 'feedback', iWasRightAvailable: true });
+    await device.clock.advance(800); // the overturn window, then the summary
     expect(engine.getView()).toMatchObject({
       phase: 'summary',
       iWasRightAvailable: true,
@@ -1717,6 +1724,219 @@ describe('session engine: "I was right"', () => {
     expect(device.storage.doc).toMatchObject({ iWasRightLog: [{ heard: 'flibbert' }] });
     expect(views.length).toBeGreaterThan(0);
     expect(JSON.stringify(views)).not.toContain('flibbert');
+  });
+});
+
+describe('session engine: saying "right"', () => {
+  /** Play until a trial times out as a miss; its spoken answer is playing. Returns the character. */
+  async function miss(device: FakeDevice, engine: SessionEngine): Promise<string> {
+    const ch = await nextTrial(device);
+    await device.clock.advance(engine.getView().timeLimitMs);
+    return ch;
+  }
+
+  it('"right" after the spoken answer makes the same correction as the button, then the chime, then the next trial', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    const ch = await nextTrial(device);
+    device.recognizer.emit(0, 'flibbert');
+    await device.clock.advance(3000); // miss
+    await device.audio.finish(); // spoken answer
+    const before = device.audio.calls.length;
+    device.recognizer.emit(1, 'right');
+
+    const corrected = nextTimeLimit(3000, true);
+    expect(engine.getView()).toMatchObject({
+      phase: 'feedback',
+      answer: { character: ch, correct: true },
+      timeLimitMs: corrected,
+      iWasRightAvailable: false,
+    });
+    expect(device.storage.doc).toMatchObject({ timeLimitMs: corrected, iWasRightLog: [{ heard: 'flibbert', character: ch }] });
+    expect(savedProgress(device.storage.doc).characterStats().find((s) => s.character === ch)).toMatchObject({ accuracy: 1 });
+    expect(device.audio.playing).toEqual({ kind: 'chime' });
+
+    await device.audio.finish();
+    await device.clock.advance(799);
+    expect(soundsSince(device, before)).toEqual([{ kind: 'chime' }]);
+    await device.clock.advance(1);
+    expect(device.audio.playing?.kind).toBe('character');
+  });
+
+  it('"right" anywhere in what is said counts: "I was right", "that\'s right"', async () => {
+    for (const said of ['I was right', "That's right.", 'Right!']) {
+      const { device, engine } = setup();
+      engine.play();
+      await miss(device, engine);
+      await device.audio.finish();
+      device.recognizer.emit(0, said);
+      expect(engine.getView().answer).toMatchObject({ correct: true });
+    }
+  });
+
+  it('"right" heard during the spoken answer counts; the chime waits until the spoken answer ends', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    const ch = await miss(device, engine);
+    device.recognizer.emit(0, 'I was right');
+    expect(engine.getView()).toMatchObject({ answer: { character: ch, correct: true }, iWasRightAvailable: false });
+    expect(device.audio.playing).toEqual({ kind: 'spoken-answer', ch });
+
+    await device.audio.finish();
+    expect(device.audio.playing).toEqual({ kind: 'chime' });
+    await device.audio.finish();
+    await device.clock.advance(800);
+    expect(device.audio.playing?.kind).toBe('character');
+  });
+
+  it('"right" added to the misheard answer counts, even as a final result straight away', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    await trialFor(device, 'D');
+    device.recognizer.emit(0, 'Bravo'); // misheard: a miss
+    device.recognizer.emit(0, 'Bravo right', { final: true });
+    expect(engine.getView().answer).toMatchObject({ character: 'D', correct: true });
+    expect(device.storage.doc).toMatchObject({ iWasRightLog: [{ heard: 'Bravo', character: 'D' }] });
+  });
+
+  it('repeating the character, or any other word, does not overturn the miss', async () => {
+    const { device, engine } = setup({ sessionLengthMs: 3_600_000 });
+    engine.play();
+    await trialFor(device, 'B');
+    await device.clock.advance(engine.getView().timeLimitMs); // miss
+    device.recognizer.emit(0, 'Bravo');
+    await device.audio.finish();
+    device.recognizer.emit(1, 'Bravo');
+    device.recognizer.emit(2, 'wait');
+    device.recognizer.emit(3, 'write');
+    expect(engine.getView()).toMatchObject({ answer: { character: 'B', correct: false }, iWasRightAvailable: true });
+    expect(device.storage.doc).toMatchObject({ iWasRightLog: [] });
+  });
+
+  it('"right" after a correct answer, or once the window has closed, does nothing', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    const first = await nextTrial(device);
+    device.recognizer.emit(0, NATO[first]);
+    device.recognizer.emit(0, `${NATO[first]} right`);
+    expect(engine.getView()).toMatchObject({ answer: { character: first, correct: true } });
+    expect(device.audio.playing).toEqual({ kind: 'chime' });
+    await device.audio.finish();
+    expect(device.audio.playing).toBeNull();
+
+    const second = await miss(device, engine);
+    await device.audio.finish();
+    await device.clock.advance(800); // the next tone starts: the window has closed
+    expect(device.audio.playing?.kind).toBe('character');
+    device.recognizer.emit(1, 'right'); // during the tone
+    await device.audio.finish();
+    device.recognizer.emit(2, 'right'); // while listening: names no character
+    expect(engine.getView()).toMatchObject({ phase: 'listening', answer: null });
+    expect(device.storage.doc).toMatchObject({ iWasRightLog: [] });
+    expect(savedProgress(device.storage.doc).characterStats().find((s) => s.character === second)).toMatchObject({ accuracy: 0 });
+  });
+
+  it('a voice onset in the window holds the next trial for the grace period; without one the pace is unchanged', async () => {
+    const { device, engine } = setup({ sessionLengthMs: 3_600_000 });
+    engine.play();
+    await miss(device, engine);
+    await device.clock.advance(300);
+    device.mic.emitOnset(); // the user starts speaking during the spoken answer
+    const onsetAt = device.clock.now();
+    await device.audio.finish();
+    await device.clock.advance(onsetAt + 2500 - device.clock.now() - 1);
+    expect(engine.getView()).toMatchObject({ phase: 'feedback', iWasRightAvailable: true });
+    await device.clock.advance(1);
+    expect(device.audio.playing?.kind).toBe('character');
+
+    // No onset: the next trial 0.8 s after the spoken answer.
+    await device.audio.finish();
+    await device.clock.advance(engine.getView().timeLimitMs); // another miss
+    await device.audio.finish();
+    await device.clock.advance(800);
+    expect(device.audio.playing?.kind).toBe('character');
+  });
+
+  it('an onset in the gap after the spoken answer holds the next trial too, and "right" then ends the wait', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    await miss(device, engine);
+    await device.audio.finish();
+    await device.clock.advance(600);
+    device.mic.emitOnset();
+    await device.clock.advance(1000); // past the usual 0.8 s
+    expect(engine.getView()).toMatchObject({ phase: 'feedback', iWasRightAvailable: true });
+    device.recognizer.emit(0, 'right');
+    expect(device.audio.playing).toEqual({ kind: 'chime' });
+    await device.audio.finish();
+    await device.clock.advance(800);
+    expect(device.audio.playing?.kind).toBe('character');
+  });
+
+  it('after the button, an onset no longer holds the next trial', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    await miss(device, engine);
+    device.mic.emitOnset();
+    await device.audio.finish();
+    engine.iWasRight();
+    await device.clock.advance(800);
+    expect(device.audio.playing?.kind).toBe('character');
+  });
+
+  it('on the last trial, the window and its wait come before the summary, and "right" there counts', async () => {
+    const { device, engine } = setup({ sessionLengthMs: 1 });
+    engine.play();
+    const ch = await miss(device, engine); // the session's time is up
+    await device.audio.finish();
+    device.mic.emitOnset();
+    await device.clock.advance(1000);
+    expect(engine.getView()).toMatchObject({ phase: 'feedback', iWasRightAvailable: true });
+    device.recognizer.emit(0, 'I was right');
+    await device.audio.finish(); // the chime
+    expect(engine.getView()).toMatchObject({
+      phase: 'summary',
+      iWasRightAvailable: false,
+      summary: { correct: 1, total: 1, endTimeLimitMs: nextTimeLimit(3000, true) },
+    });
+    expect(device.storage.doc).toMatchObject({ iWasRightLog: [{ character: ch }] });
+  });
+
+  it('only one correction per miss: the button after "right", or "right" after the button, does nothing', async () => {
+    for (const order of [['voice', 'button'], ['button', 'voice']] as const) {
+      const { device, engine } = setup();
+      engine.play();
+      await miss(device, engine);
+      let index = 0;
+      for (const way of order) {
+        if (way === 'button') engine.iWasRight();
+        else device.recognizer.emit(index++, 'right');
+      }
+      const view = engine.getView();
+      expect(view.timeLimitMs).toBe(nextTimeLimit(3000, true));
+      expect((device.storage.doc as { iWasRightLog: unknown[] }).iWasRightLog).toHaveLength(1);
+      expect(view.summary).toBeNull();
+    }
+  });
+
+  it('without a mic, "right" still counts if it is heard before the next trial', async () => {
+    const device = createFakeDevice({ micFails: true });
+    const { engine } = createCore({ device });
+    engine.play();
+    const ch = await miss(device, engine);
+    await device.audio.finish();
+    await device.clock.advance(500);
+    device.recognizer.emit(0, 'right');
+    expect(engine.getView().answer).toMatchObject({ character: ch, correct: true });
+  });
+
+  it('pausing closes the window: "right" heard afterwards does nothing', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    await miss(device, engine);
+    engine.pause();
+    device.recognizer.emit(0, 'right');
+    expect(device.storage.doc).toMatchObject({ iWasRightLog: [] });
   });
 });
 

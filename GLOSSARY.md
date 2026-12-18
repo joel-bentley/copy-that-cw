@@ -21,8 +21,12 @@ The played character said aloud after a miss: the NATO word for a letter, the pl
 _Avoid_: Correction, spoken correction
 
 **Correction**:
-A miss the user overturned with "I was right", logged together with what the recognizer heard.
+A miss the user overturned during its overturn window, either by pressing "I was right" or by saying "right", logged together with what the recognizer heard. Both ways make the same correction.
 _Avoid_: Override, fix
+
+**Overturn window**:
+The time after a miss during which it can be overturned: from the miss until the next trial starts. It stays open longer while the user is speaking. If the session ends during it, it stays open briefly on the summary. Saying the character again doesn't overturn the miss; only "right" does.
+_Avoid_: I-was-right window, grace period (that is the recognizer's time to report an answer)
 
 **Ready pause**:
 The short pause shown as "Ready…" before the first trial and after each resume. It starts only once the microphone and the recognizer are listening, so no trial plays before the user can answer.

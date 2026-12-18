@@ -14,13 +14,15 @@ const same = (a: string, b: string) => a.toLowerCase().replace(/[^a-z0-9]/g, '')
  * - a final result for an index that existed at tone end, with no interim result for it
  *   in this trial, is a late leftover and is ignored;
  * - so is a final result, with no interim, that just repeats what was heard last trial;
- * - nothing counts while the trial is closed (the app is making sound).
+ * - nothing counts while the trial is closed (the app is making sound);
+ * - after a miss, the tracker can listen again for an overturn ("right"), the spoken answer
+ *   included. That doesn't change what was heard for the answer.
  */
 export class TranscriptTracker {
   private latest = new Map<number, string>();
   private snapshot = new Map<number, string>();
   private interim = new Set<number>();
-  private open = false;
+  private mode: 'closed' | 'trial' | 'overturn' = 'closed';
   private heardThisTrial = '';
   private heardLastTrial = '';
 
@@ -29,18 +31,33 @@ export class TranscriptTracker {
     this.snapshot = new Map(this.latest);
     this.interim.clear();
     this.heardThisTrial = '';
-    this.open = true;
+    this.mode = 'trial';
   }
 
-  /** The latest new text heard in the current (or just closed) trial; '' if none. */
+  /**
+   * The trial was a miss: count new words again, to hear an overturn. Results already seen in the
+   * trial keep counting from where they were, so "Charlie" growing to "Charlie right" adds "right",
+   * even if it arrives as a final result straight away.
+   */
+  openOverturn(): void {
+    this.snapshot = new Map(this.latest);
+    this.mode = 'overturn';
+  }
+
+  /** Stop listening for an overturn (the window has closed); a no-op otherwise. */
+  closeOverturn(): void {
+    if (this.mode === 'overturn') this.mode = 'closed';
+  }
+
+  /** The latest new text heard for the answer in the current (or just closed) trial; '' if none. */
   get heard(): string {
     return this.heardThisTrial;
   }
 
   /** The trial is over (or the app is about to make sound): stop counting. */
   closeTrial(): void {
-    if (this.open) this.heardLastTrial = this.heardThisTrial;
-    this.open = false;
+    if (this.mode === 'trial') this.heardLastTrial = this.heardThisTrial;
+    this.mode = 'closed';
   }
 
   /**
@@ -57,7 +74,7 @@ export class TranscriptTracker {
   observe(result: RecognitionResult): string {
     const transcript = result.alternatives[0] ?? '';
     this.latest.set(result.index, transcript);
-    if (!this.open) return '';
+    if (this.mode === 'closed') return '';
 
     const sawInterim = this.interim.has(result.index);
     if (!result.isFinal) this.interim.add(result.index);
@@ -70,7 +87,7 @@ export class TranscriptTracker {
     if (!fresh) return '';
 
     if (result.isFinal && !sawInterim && this.heardLastTrial && same(fresh, this.heardLastTrial)) return '';
-    this.heardThisTrial = fresh;
+    if (this.mode === 'trial') this.heardThisTrial = fresh;
     return fresh;
   }
 }

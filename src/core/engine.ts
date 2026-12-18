@@ -2,7 +2,7 @@
 // Pure: no browser or React imports. The UI renders `getView()` and sends commands.
 import type { Device, MicError, RecognitionResult, RecognizerError, TimerId, Unsubscribe } from './device';
 import { GROUPS, type AliasList, type Group } from './forms';
-import { matchAnswer } from './matcher';
+import { matchAnswer, saysRight } from './matcher';
 import { createProgress, type Progress } from './progress';
 import { loadSavedState, updateSavedState } from './savedState';
 import { createScheduler } from './scheduler';
@@ -29,7 +29,10 @@ export const DEFAULT_SETTINGS: EngineSettings = {
 export const READY_MS = 1000;
 /** After a voice onset within the limit, how long the recognizer has to report a word naming a character. */
 export const GRACE_MS = 2500;
-/** How long the "I was right" button shows after a miss. */
+/**
+ * When a session ends during a miss's overturn window, how long the "I was right" button stays on
+ * the summary. (While drilling, the window lasts until the next trial starts.)
+ */
 export const I_WAS_RIGHT_MS = 1500;
 /** The recognizer failing this many times in a row (no result in between) pauses the session. */
 export const MAX_RECOGNIZER_FAILURES = 3;
@@ -38,7 +41,10 @@ export const MAX_RECOGNIZER_FAILURES = 3;
  * longer is routine (Android stops after a stretch of silence) and breaks a run of failures.
  */
 export const QUICK_END_MS = 2000;
-/** Pause after feedback before the next character. */
+/**
+ * Pause after feedback before the next character. After a miss, a voice onset during the overturn
+ * window holds the next character until the recognizer has had GRACE_MS from it to hear "right".
+ */
 export const NEXT_TRIAL_DELAY_MS = 800;
 
 /**
@@ -82,8 +88,9 @@ export interface ViewState {
   /** Set while listening for an answer: the timer bar empties over the trial's limit. */
   timerBar: TimerBar | null;
   /**
-   * True for about 1.5 s after a miss: the "I was right" button shows. Also on the summary, when the
-   * session ended within that time of its last miss.
+   * True during a miss's overturn window: from the miss until the next trial starts. The "I was
+   * right" button shows, and saying "right" overturns the miss too. Also for about 1.5 s on the
+   * summary (I_WAS_RIGHT_MS), if the session ended during that window too.
    */
   iWasRightAvailable: boolean;
 }
@@ -121,7 +128,8 @@ export interface SessionEngine {
   closeSummary(): void;
   /**
    * Overturn the last miss (only while `iWasRightAvailable`): it becomes correct and its limit change
-   * is undone. On the summary, the summary's score and end limit update.
+   * is undone. On the summary, the summary's score and end limit update. Saying "right" during the
+   * window does the same, and plays the chime.
    */
   iWasRight(): void;
   getView(): ViewState;
@@ -188,9 +196,15 @@ export function createSessionEngine({
   let toneEndMs = 0;
   let onsetMs: number | null = null; // the latest voice onset in the current trial within the limit
   let unsubscribe: Unsubscribe[] = [];
-  // The miss that "I was right" can overturn, while its window is open.
-  let overturnable: { character: string; limitBeforeMs: number; heard: string } | null = null;
-  let iWasRightTimer: TimerId | null = null;
+  // The miss that "I was right" (button or "right") can overturn, while its window is open.
+  let overturnable: { character: string; limitBeforeMs: number; heard: string; missMs: number } | null = null;
+  let iWasRightTimer: TimerId | null = null; // the window's time limit on the summary
+  // The feedback after the current trial: whether its sound (chime or spoken answer) has ended, and when.
+  let feedbackSoundDone = false;
+  let feedbackEndMs = 0;
+  let sessionOver = false; // the session's time was up when the feedback sound ended: the summary follows
+  let chimeAfterAnswer = false; // "right" was heard during the spoken answer: chime once it ends
+  let overturnOnsetMs: number | null = null; // the latest voice onset in the overturn window
   let recognizerFailures = 0; // failed recognizer runs in a row, since the last result
   let recognizerStartedMs = 0; // when the recognizer was last (re)started
   let recognizerErrored = false; // it reported an error (other than hearing nothing) since then
@@ -274,7 +288,10 @@ export function createSessionEngine({
       timeLimitMs,
       stats: recordOutcome(state.stats, ch, outcome),
     }));
-    if (!correct) openIWasRightWindow(ch, limitBeforeMs, heard);
+    feedbackSoundDone = false;
+    chimeAfterAnswer = false;
+    overturnOnsetMs = null;
+    if (!correct) openOverturnWindow(ch, limitBeforeMs, heard);
     setView({
       phase: 'feedback',
       answer: { character: ch, correct, responseMs },
@@ -287,32 +304,87 @@ export function createSessionEngine({
       await audio.playSpokenAnswer(ch);
     }
     if (s !== session) return;
-    if (elapsedMs() >= settings.sessionLengthMs) {
+    if (chimeAfterAnswer) {
+      void chimeThenNext();
+      return;
+    }
+    feedbackDone();
+  }
+
+  /** The feedback sound has ended: whether the session's time is up is decided now. */
+  function feedbackDone() {
+    feedbackSoundDone = true;
+    feedbackEndMs = clock.now();
+    sessionOver = elapsedMs() >= settings.sessionLengthMs;
+    scheduleFollowOn();
+  }
+
+  /**
+   * After the feedback sound: the next trial (or the summary) after NEXT_TRIAL_DELAY_MS, unless the
+   * user started speaking during an open overturn window: then not before GRACE_MS from that onset,
+   * so the recognizer can report "right".
+   */
+  function scheduleFollowOn() {
+    if (!feedbackSoundDone) return;
+    // The session's time is up with no miss to overturn: the summary straight away.
+    if (overturnable === null && sessionOver) return followOn();
+    let atMs = feedbackEndMs + NEXT_TRIAL_DELAY_MS;
+    if (overturnable !== null && overturnOnsetMs !== null) atMs = Math.max(atMs, overturnOnsetMs + GRACE_MS);
+    cancelTimer();
+    schedule(Math.max(0, atMs - clock.now()), followOn);
+  }
+
+  function followOn() {
+    feedbackSoundDone = false;
+    if (sessionOver) {
       halt({ keepIWasRight: true });
       showSummary();
       return;
     }
-    schedule(NEXT_TRIAL_DELAY_MS, () => void startTrial());
+    void startTrial();
+  }
+
+  /** A spoken overturn's chime, then the usual pause before the next trial. */
+  async function chimeThenNext() {
+    const s = session;
+    cancelTimer();
+    feedbackSoundDone = false;
+    await audio.playChime();
+    if (s !== session) return;
+    feedbackDone();
   }
 
   // `heard` is kept here only for the log: it must never reach the view.
-  // The window outlives the session ending (the summary offers it too); closing it cancels the timer.
-  function openIWasRightWindow(character: string, limitBeforeMs: number, heard: string) {
-    overturnable = { character, limitBeforeMs, heard };
-    iWasRightTimer = clock.setTimeout(() => {
-      iWasRightTimer = null;
-      closeIWasRightWindow();
-    }, I_WAS_RIGHT_MS);
+  // The window lasts until the next trial starts; if the session ends first, it stays open on the summary
+  // for I_WAS_RIGHT_MS. Closing it cancels that timer.
+  function openOverturnWindow(character: string, limitBeforeMs: number, heard: string) {
+    overturnable = { character, limitBeforeMs, heard, missMs: clock.now() };
+    tracker.openOverturn();
   }
 
   function closeIWasRightWindow() {
     if (iWasRightTimer !== null) clock.clearTimeout(iWasRightTimer);
     iWasRightTimer = null;
     overturnable = null;
+    tracker.closeOverturn();
     if (view.iWasRightAvailable) setView({ iWasRightAvailable: false });
   }
 
+  /** The button: overturn, and if the spoken answer is over, stop holding for a voice onset. */
   function iWasRight() {
+    if (overturnable === null) return;
+    overturn();
+    if (view.phase === 'feedback') scheduleFollowOn();
+  }
+
+  /** "Right" heard during the window: overturn, and chime (after the spoken answer, if it's still playing). */
+  function overturnByVoice() {
+    overturn();
+    if (feedbackSoundDone) void chimeThenNext();
+    else chimeAfterAnswer = true;
+  }
+
+  function overturn() {
     if (overturnable === null) return;
     const { character, limitBeforeMs, heard } = overturnable;
     closeIWasRightWindow();
@@ -414,6 +486,7 @@ export function createSessionEngine({
     if (!keepIWasRight) closeIWasRightWindow();
     audio.stop();
     target = null;
+    feedbackSoundDone = false;
     tracker.closeTrial();
     for (const u of unsubscribe) u();
     unsubscribe = [];
@@ -434,6 +507,12 @@ export function createSessionEngine({
   }
 
   function showSummary() {
+    if (overturnable !== null) {
+      iWasRightTimer = clock.setTimeout(() => {
+        iWasRightTimer = null;
+        closeIWasRightWindow();
+      }, I_WAS_RIGHT_MS);
+    }
     setView({
       phase: 'summary',
       answer: null,
@@ -453,7 +532,14 @@ export function createSessionEngine({
    * so the answer is timed from the onset just before the word. Onsets after the limit are ignored.
    */
   function onVoiceOnset(atMs: number) {
-    if (target === null) return;
+    if (target === null) {
+      // During a miss's overturn window: hold the next trial for the recognizer to hear "right".
+      if (view.phase === 'feedback' && overturnable !== null && atMs >= overturnable.missMs) {
+        overturnOnsetMs = atMs;
+        scheduleFollowOn();
+      }
+      return;
+    }
     const limitEndMs = toneEndMs + view.timeLimitMs;
     if (atMs > limitEndMs) return;
     onsetMs = atMs;
@@ -501,7 +587,14 @@ export function createSessionEngine({
     recognizerFailures = 0; // it's hearing: working
     for (const result of results) {
       const fresh = tracker.observe(result);
-      if (!fresh || target === null) continue;
+      if (!fresh) continue;
+      if (target === null) {
+        if (overturnable !== null && view.phase === 'feedback' && saysRight(fresh)) {
+          overturnByVoice();
+          return;
+        }
+        continue;
+      }
       const match = matchAnswer(fresh, target, aliases);
       if (match.kind !== 'none') {
         void finishTrial(match.kind === 'correct');

@@ -73,3 +73,8 @@ export function matchAnswer(text: string, target: string, aliases: AliasList = B
   }
   return { kind: 'none' };
 }
+
+/** Whether new transcript text overturns a miss: "right" as a word anywhere ("I was right", "that's right"). */
+export function saysRight(text: string): boolean {
+  return normalize(text).split(' ').includes('right');
+}

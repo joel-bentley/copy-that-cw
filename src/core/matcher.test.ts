@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { matchAnswer } from './matcher';
+import { matchAnswer, saysRight } from './matcher';
 
 // Seam 2: the answer matcher, table-driven. Cases come from the spec and the Step 0 iPhone runs.
 type Expected = 'correct' | 'none' | { other: string };
@@ -107,5 +107,19 @@ describe('matchAnswer', () => {
     expect(matchAnswer('deal', 'D', {})).toEqual({ kind: 'none' });
     expect(matchAnswer('wobble', 'W', { W: ['wobble'] })).toEqual({ kind: 'correct' });
     expect(matchAnswer('wobble', 'K', { W: ['wobble'] })).toEqual({ kind: 'other', character: 'W' });
+  });
+});
+
+describe('saysRight', () => {
+  it('finds "right" as a word anywhere, whatever the case and punctuation', () => {
+    for (const said of ['right', 'Right.', 'I was right', "That's right!", 'Bravo right', 'all right']) {
+      expect(saysRight(said)).toBe(true);
+    }
+  });
+
+  it('nothing else counts', () => {
+    for (const said of ['', 'Romeo', 'write', 'rite', 'alright', 'wait', 'righteous', 'R']) {
+      expect(saysRight(said)).toBe(false);
+    }
   });
 });
