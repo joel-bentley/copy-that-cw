@@ -111,8 +111,8 @@ The look is a "phosphor scope": green phosphor on a dark instrument panel (amber
 - **Summary:** a terminal-style printout: number correct out of total, the time limit at the start and end, and the 3 weakest characters.
 - **Stats:** a matrix of characters lit by strength (brighter = stronger). Tapping one shows its trace, accuracy, average response time and strength in a panel above. No charts or history in v1.
 - **Settings** (saved between sessions):
-  - Character speed: 5–40 WPM, default 20
-  - Tone: 400–1000 Hz, default 600
+  - Character speed: 20–40 WPM, default 30
+  - Tone: 400–1000 Hz, default 700
   - Session length: 1–30 min, default 5
   - Letters / Numbers / Symbols switches: default Letters only, and at least one must stay on
   - Accepted mishearings (aliases), listed by character, each removable, plus suggestions from "I was right" to add

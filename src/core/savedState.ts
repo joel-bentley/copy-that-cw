@@ -49,7 +49,7 @@ export interface SavedState {
 
 /** Allowed range of each numeric setting (inclusive). */
 export const SETTING_RANGES = {
-  wpm: { min: 5, max: 40 },
+  wpm: { min: 20, max: 40 },
   toneHz: { min: 400, max: 1000 },
   sessionMinutes: { min: 1, max: 30 },
 } as const;
@@ -79,7 +79,7 @@ export function canTurnOffGroup(settings: SavedSettings, group: Group): boolean 
 export function defaultSavedState(): SavedState {
   return {
     version: SCHEMA_VERSION,
-    settings: { wpm: 20, toneHz: 600, sessionMinutes: 5, groups: ['letters'] },
+    settings: { wpm: 30, toneHz: 700, sessionMinutes: 5, groups: ['letters'] },
     timeLimitMs: INITIAL_TIME_LIMIT_MS,
     stats: {},
     iWasRightLog: [],

@@ -14,7 +14,7 @@ It's an installable web app (PWA) and works offline once loaded. It's built main
 - If the app heard you wrong, say **"right"** ("I was right", "that's right") or press **I was right** before the next character. Saying the character again doesn't count.
 - The time limit adapts to keep you at about 85% correct. Characters you find harder come up more often.
 
-It covers A–Z, 0–9 and `. , / ?`. You can set the speed (5–40 WPM), the tone pitch, the session length and which character groups are on. Progress is stored on your device only. There are no accounts.
+It covers A–Z, 0–9 and `. , / ?`. You can set the speed (20–40 WPM), the tone pitch, the session length and which character groups are on. Progress is stored on your device only. There are no accounts.
 
 ### Before you start
 

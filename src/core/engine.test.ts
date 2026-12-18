@@ -103,7 +103,7 @@ describe('session engine: core drill loop', () => {
     expect(device.audio.calls).toEqual([]);
 
     await device.clock.advance(1000);
-    expect(device.audio.playing).toMatchObject({ kind: 'character', wpm: 20, hz: 600 });
+    expect(device.audio.playing).toMatchObject({ kind: 'character', wpm: 30, hz: 700 });
     expect(engine.getView()).toMatchObject({ phase: 'playing', answer: null });
   });
 
@@ -1959,19 +1959,19 @@ describe('session engine: settings', () => {
     engine.stop();
     engine.closeSummary();
 
-    expect(progress.changeSettings({ wpm: 15, toneHz: 450, sessionMinutes: 1 })).toMatchObject({ wpm: 15, toneHz: 450, sessionMinutes: 1 });
-    expect(progress.getSettings()).toEqual({ wpm: 15, toneHz: 450, sessionMinutes: 1, groups: ['letters'] });
+    expect(progress.changeSettings({ wpm: 25, toneHz: 450, sessionMinutes: 1 })).toMatchObject({ wpm: 25, toneHz: 450, sessionMinutes: 1 });
+    expect(progress.getSettings()).toEqual({ wpm: 25, toneHz: 450, sessionMinutes: 1, groups: ['letters'] });
     const startedMs = device.clock.now();
     engine.play();
     await untilTone(device);
-    expect(device.audio.playing).toMatchObject({ kind: 'character', wpm: 15, hz: 450 });
+    expect(device.audio.playing).toMatchObject({ kind: 'character', wpm: 25, hz: 450 });
     await untilSummary(device, engine);
     const lengthMs = device.clock.now() - startedMs;
     expect(lengthMs).toBeGreaterThanOrEqual(60_000);
     expect(lengthMs).toBeLessThan(75_000);
 
     const reloaded = savedProgress(device.storage.doc);
-    expect(reloaded.getSettings()).toEqual({ wpm: 15, toneHz: 450, sessionMinutes: 1, groups: ['letters'] });
+    expect(reloaded.getSettings()).toEqual({ wpm: 25, toneHz: 450, sessionMinutes: 1, groups: ['letters'] });
   });
 
   it('will not turn off the last enabled group', () => {
@@ -1997,7 +1997,7 @@ describe('session engine: settings', () => {
     expect(progress.changeSettings({ wpm: 99, toneHz: 50, sessionMinutes: 0 })).toEqual({
       wpm: 40, toneHz: 400, sessionMinutes: 1, groups: ['letters'],
     });
-    expect(progress.changeSettings({ wpm: 2, toneHz: 5000, sessionMinutes: 45 })).toMatchObject({ wpm: 5, toneHz: 1000, sessionMinutes: 30 });
+    expect(progress.changeSettings({ wpm: 2, toneHz: 5000, sessionMinutes: 45 })).toMatchObject({ wpm: 20, toneHz: 1000, sessionMinutes: 30 });
   });
 
   it('turning on Numbers and Symbols brings them into play next session', async () => {

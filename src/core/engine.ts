@@ -19,8 +19,8 @@ export interface EngineSettings {
 }
 
 export const DEFAULT_SETTINGS: EngineSettings = {
-  wpm: 20,
-  toneHz: 600,
+  wpm: 30,
+  toneHz: 700,
   groups: ['letters'],
   sessionLengthMs: 5 * 60_000,
 };
