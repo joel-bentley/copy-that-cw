@@ -1,6 +1,6 @@
 # Copy That
 
-A Morse code trainer for **head copy**: copying characters in your head instead of writing them down. The app plays one character, you say what it was out loud, and it tells you if you were right.
+A Morse code trainer for **Instant Character Recognition (ICR)**: knowing each character from its sound straight away, without counting dits and dahs. The app plays one character, you say what it was out loud, and it tells you if you were right.
 
 **Try it:** https://joel-bentley.github.io/copy-that-cw/
 

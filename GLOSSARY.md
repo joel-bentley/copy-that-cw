@@ -1,8 +1,12 @@
 # Copy That
 
-A Morse code head-copy trainer: it plays one character at a time and the user says what it was.
+A Morse code trainer for Instant Character Recognition (ICR): it plays one character at a time and the user says what it was.
 
 ## Language
+
+**Instant Character Recognition (ICR)**:
+Knowing a Morse character from its sound as a whole, straight away, without counting its dits and dahs. It is the skill the app trains. Write it out in full on first use; "ICR" after that.
+_Avoid_: Head copy, copying in your head
 
 **Session**:
 One run of drilling, from Play until the session length is used up or the user presses Stop. Pauses don't end it.

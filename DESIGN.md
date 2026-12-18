@@ -1,6 +1,6 @@
-# Copy That — Morse Head-Copy Trainer — Design
+# Copy That — Morse ICR Trainer — Design
 
-A personal app for learning to copy Morse code in your head. It plays one character, you say what it was, and it tells you whether you were right. Built for a small number of users (the author and a few friends). Keeping it simple is a requirement: few settings and no accounts.
+A personal app for learning **Instant Character Recognition (ICR)** of Morse code: knowing each character from its sound straight away, without counting dits and dahs. It plays one character, you say what it was, and it tells you whether you were right. Built for a small number of users (the author and a few friends). Keeping it simple is a requirement: few settings and no accounts.
 
 ## Platform & stack
 - **Installable web app (PWA)**, mainly for **iPhone Safari (iOS 26) with Bluetooth AirPods**. Chrome on an Android tablet is a secondary target.

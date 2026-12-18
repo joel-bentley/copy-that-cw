@@ -1,6 +1,6 @@
 # Copy That
 
-A Morse code head-copy trainer that runs as an installable web app (PWA). See `DESIGN.md` for the design.
+A Morse code trainer for **Instant Character Recognition (ICR)**: knowing each character from its sound straight away, without counting dits and dahs. It runs as an installable web app (PWA). See `DESIGN.md` for the design.
 
 ## Agent skills
 

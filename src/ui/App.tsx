@@ -92,7 +92,7 @@ export function App({ engine, progress }: Core) {
           <Trace code={null} className="trace idle" />
           <div className="crt-text">
             <h1>COPY THAT</h1>
-            <p>HEAD-COPY TRAINER</p>
+            <p>ICR TRAINER</p>
           </div>
         </div>
         <ProblemMessage problem={view.problem} />
