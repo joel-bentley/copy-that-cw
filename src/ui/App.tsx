@@ -6,6 +6,7 @@ import { morseCode } from '../core/morse';
 import type { Progress } from '../core/progress';
 import { SETTING_RANGES, type SavedSettings } from '../core/savedState';
 import type { CharacterReport } from '../core/stats';
+import { displayCharacter, isProsign } from './display';
 
 // The "phosphor scope" look: a dark instrument panel with a round CRT screen as the centrepiece.
 
@@ -156,7 +157,7 @@ function Session({ view, engine }: { view: ViewState; engine: SessionEngine }) {
         )}
         {answer ? (
           <div className="answer" key={`${answer.character} ${answer.correct}`}>
-            <span>{answer.character}</span>
+            <span className={isProsign(answer.character) ? 'prosign' : undefined}>{displayCharacter(answer.character)}</span>
             <Trace code={morseCode(answer.character)} className="trace" />
           </div>
         ) : (
@@ -202,7 +203,7 @@ function SummaryScreen({ view, summary, engine }: { view: ViewState; summary: Su
     '> SESSION COMPLETE',
     `> COPIED ........ ${summary.correct}/${summary.total}  (${percent}%)`,
     `> LIMIT ......... ${seconds(summary.startTimeLimitMs)} → ${seconds(summary.endTimeLimitMs)}`,
-    ...(summary.weakest.length > 0 ? [`> WEAKEST ....... ${summary.weakest.join('  ')}`] : []),
+    ...(summary.weakest.length > 0 ? [`> WEAKEST ....... ${summary.weakest.map(displayCharacter).join('  ')}`] : []),
   ];
   return (
     <main className="page summary">
@@ -236,7 +237,7 @@ function StatsScreen({ stats, onBack }: { stats: CharacterReport[]; onBack: () =
     <main className="page stats">
       <h1 className="visually-hidden">Stats</h1>
       <section className="inspect" aria-live="polite">
-        <span className="inspect-char">{s.character}</span>
+        <span className={isProsign(s.character) ? 'inspect-char prosign' : 'inspect-char'}>{displayCharacter(s.character)}</span>
         <Trace code={morseCode(s.character)} className="trace small" />
         <Readouts
           items={[
@@ -255,7 +256,7 @@ function StatsScreen({ stats, onBack }: { stats: CharacterReport[]; onBack: () =
               style={{ ['--strength' as string]: x.strength ?? 0 }}
               onClick={() => setSelected(x.character)}
             >
-              {x.character}
+              {displayCharacter(x.character)}
             </button>
           </li>
         ))}
@@ -268,7 +269,13 @@ function StatsScreen({ stats, onBack }: { stats: CharacterReport[]; onBack: () =
   );
 }
 
-const GROUP_LABELS: Record<Group, string> = { letters: 'LETTERS', numbers: 'NUMBERS', symbols: 'SYMBOLS' };
+// Prosigns is a temporary fourth switch, until Carousel lessons replace all four.
+const GROUP_LABELS: Record<Group, string> = {
+  letters: 'LETTERS',
+  numbers: 'NUMBERS',
+  symbols: 'SYMBOLS',
+  prosigns: 'PROSIGNS',
+};
 
 function SettingsScreen({ progress, onBack }: { progress: Progress; onBack: () => void }) {
   const [settings, setSettings] = useState<SavedSettings>(() => progress.getSettings());
@@ -362,7 +369,7 @@ function MishearingList({ progress }: { progress: Progress }) {
           {suggestions.map((s) => (
             <li key={`${s.character} ${s.word}`}>
               <span>
-                “{s.word}” → {s.character}, corrected {s.count} times
+                “{s.word}” → {displayCharacter(s.character)}, corrected {s.count} times
               </span>
               <button className="btn small amber" onClick={() => act(() => progress.addAlias(s.character, s.word))}>
                 + ADD
@@ -377,14 +384,14 @@ function MishearingList({ progress }: { progress: Progress }) {
         <dl className="alias-list">
           {list.map(({ character, aliases }) => (
             <div key={character} className="alias-row">
-              <dt>{character}</dt>
+              <dt>{displayCharacter(character)}</dt>
               <dd>
                 {aliases.map(({ word }) => (
                   <span key={word} className="alias">
                     {word}
                     <button
                       className="alias-remove"
-                      aria-label={`Remove “${word}” for ${character}`}
+                      aria-label={`Remove “${word}” for ${displayCharacter(character)}`}
                       onClick={() => act(() => progress.removeAlias(character, word))}
                     >
                       ✕

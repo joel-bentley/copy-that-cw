@@ -2237,3 +2237,57 @@ describe('session engine: mishearing list', () => {
     ]);
   });
 });
+
+describe('session engine: prosigns', () => {
+  const PROSIGN_NAMES: Record<string, string> = {
+    '<AR>': 'end of message', '<SK>': 'end of contact', '<BT>': 'new paragraph', '<BK>': 'break',
+  };
+
+  it('with the Prosigns switch on, prosigns are played and accepted by name', async () => {
+    const { device, engine } = setup({ groups: ['prosigns'], sessionLengthMs: 3_600_000 });
+    engine.play();
+    const seen = new Set<string>();
+    for (let i = 0; i < 12; i++) {
+      const ch = await nextTrial(device);
+      expect(Object.keys(PROSIGN_NAMES)).toContain(ch);
+      seen.add(ch);
+      device.recognizer.emit(i, `uh ${PROSIGN_NAMES[ch]}`);
+      expect(engine.getView()).toMatchObject({ phase: 'feedback', answer: { character: ch, correct: true } });
+      await device.audio.finish(); // chime
+    }
+    expect(seen.size).toBeGreaterThan(1);
+  });
+
+  it('a miss on a prosign plays its spoken answer', async () => {
+    const { device, engine } = setup({ groups: ['prosigns'], sessionLengthMs: 3_600_000 });
+    engine.play();
+    for (const [i, target] of Object.keys(PROSIGN_NAMES).entries()) {
+      await trialFor(device, target);
+      device.recognizer.emit(500 + i, 'Alfa Romeo'); // names A: a miss
+      expect(engine.getView().answer).toMatchObject({ character: target, correct: false });
+      expect(device.audio.playing).toEqual({ kind: 'spoken-answer', ch: target });
+      await device.audio.finish();
+    }
+  });
+
+  it('a missed prosign can be overturned by saying "right"', async () => {
+    const { device, engine } = setup({ groups: ['prosigns'] });
+    engine.play();
+    const ch = await nextTrial(device);
+    device.recognizer.emit(0, 'end of transmission');
+    device.recognizer.emit(0, 'end of transmission', { final: true });
+    await device.clock.advance(10_000); // times out: a miss
+    expect(engine.getView().answer).toMatchObject({ character: ch, correct: false });
+    await device.audio.finish(); // spoken answer
+    device.recognizer.emit(1, 'I was right');
+    expect(engine.getView().answer).toMatchObject({ character: ch, correct: true });
+    expect(device.storage.doc).toMatchObject({ iWasRightLog: [{ heard: 'end of transmission', character: ch }] });
+  });
+
+  it('the Prosigns switch is off by default, and turning it on is saved', () => {
+    const { device, progress } = setup();
+    expect(progress.getSettings().groups).toEqual(['letters']);
+    progress.changeSettings({ groups: ['letters', 'prosigns'] });
+    expect(savedProgress(device.storage.doc).getSettings().groups).toEqual(['letters', 'prosigns']);
+  });
+});
