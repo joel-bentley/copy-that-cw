@@ -2330,6 +2330,28 @@ describe('session engine: session summaries', () => {
   });
 });
 
+describe('progress: session trend', () => {
+  const summary = (startMs: number, trials: number, correct: number, medianTtrMs: number | null) => ({
+    startMs, trials, correct, medianTtrMs, percentInstant: medianTtrMs === null ? null : 50, lessons: ['BC1.1'], wpm: 30,
+  });
+
+  it('is empty with no saved sessions', () => {
+    expect(savedProgress({ version: 2 }).sessionTrend()).toEqual([]);
+  });
+
+  it('gives one point per saved session, oldest to newest, with accuracy and median TTR (null where there was none)', () => {
+    const progress = savedProgress({
+      version: 2,
+      sessions: [summary(1000, 10, 5, 900), summary(2000, 4, 3, null), summary(3000, 20, 18, 550)],
+    });
+    expect(progress.sessionTrend()).toEqual([
+      { startMs: 1000, accuracy: 0.5, medianTtrMs: 900 },
+      { startMs: 2000, accuracy: 0.75, medianTtrMs: null },
+      { startMs: 3000, accuracy: 0.9, medianTtrMs: 550 },
+    ]);
+  });
+});
+
 describe('progress: Home median TTR', () => {
   const hit = (ttrMs: number | null) => ({ correct: true, ttrMs, atMs: 1 });
   const miss = { correct: false, ttrMs: null, atMs: 1 };
