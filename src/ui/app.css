@@ -397,6 +397,14 @@ button {
 .matrix button.untried {
   opacity: 0.25;
 }
+/* In a lesson that's off: dimmed, still tappable. */
+.matrix button.off {
+  opacity: 0.4;
+  border-style: dashed;
+}
+.matrix button.untried.off {
+  opacity: 0.15;
+}
 .matrix button[aria-pressed='true'] {
   outline: 2px solid var(--phosphor);
   outline-offset: 2px;
@@ -507,34 +515,38 @@ button {
   width: 100%;
   accent-color: var(--phosphor);
 }
-.groups {
+.lesson-block {
   border: none;
   margin: 0;
   padding: 0;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 0.5rem;
+  grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr));
+  gap: 0.4rem;
 }
-.group-toggle {
+.lesson-block + .lesson-block {
+  margin-top: 0.4rem;
+}
+.lesson-toggle {
   background: var(--panel);
   border: 1px solid var(--edge);
   border-radius: 8px;
   color: var(--phosphor-dim);
-  padding: 0.6rem 0.2rem;
-  font-size: 0.75rem;
-  letter-spacing: 0.1em;
+  padding: 0.55rem 0.6rem;
+  font-size: 0.8rem;
+  letter-spacing: 0.05em;
   display: flex;
-  flex-direction: column;
   align-items: center;
-  gap: 0.4rem;
+  gap: 0.5rem;
+  text-align: left;
 }
-.group-toggle .lamp {
+.lesson-toggle .lamp {
   margin: 0;
+  flex: none;
 }
-.group-toggle[aria-checked='true'] {
+.lesson-toggle[aria-checked='true'] {
   color: var(--phosphor);
 }
-.group-toggle:disabled {
+.lesson-toggle:disabled {
   cursor: not-allowed;
 }
 .panel-section {

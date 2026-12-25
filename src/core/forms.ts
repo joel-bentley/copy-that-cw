@@ -1,5 +1,9 @@
 // The characters and the words that name them. Pure: no browser or React imports.
 
+/**
+ * The kind of character: a classification used for table order and answer forms, not a setting.
+ * Which characters are played is chosen by Carousel lesson (lessons.ts).
+ */
 export type Group = 'letters' | 'numbers' | 'symbols' | 'prosigns';
 
 export const GROUPS: Readonly<Record<Group, readonly string[]>> = {

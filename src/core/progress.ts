@@ -2,7 +2,8 @@
 // accepted-mishearings list. Every change goes through one read-modify-save helper on the saved
 // state. Pure: no browser or React imports.
 import type { Clock, Storage, Unsubscribe } from './device';
-import { BUILTIN_ALIASES, type AliasList, type Group } from './forms';
+import { BUILTIN_ALIASES, type AliasList } from './forms';
+import { lessonCharacters } from './lessons';
 import {
   activeAliases,
   addAlias,
@@ -13,7 +14,7 @@ import {
   type CharacterAliases,
 } from './aliases';
 import {
-  canTurnOffGroup,
+  canTurnOffLesson,
   changeSettings,
   loadSavedState,
   resetProgress,
@@ -29,18 +30,21 @@ export interface Progress {
   getSettings(): SavedSettings;
   /**
    * Change and save settings; they apply from the next session. Numbers are kept in range, and
-   * turning the last enabled group off is ignored. Returns the settings now saved.
+   * turning the last lesson off, and unknown lesson ids, are ignored. Returns the settings now saved.
    */
   changeSettings(change: Partial<SavedSettings>): SavedSettings;
-  /** Whether `group` may be turned off in `settings` (never the last enabled one). */
-  canTurnOffGroup(settings: SavedSettings, group: Group): boolean;
+  /** Whether Carousel lesson `lesson` may be turned off in `settings` (never the last one on). */
+  canTurnOffLesson(settings: SavedSettings, lesson: string): boolean;
   /**
    * Start over: clear character stats and the "I was right" log (settings and
    * alias changes stay). Ignored during a session; the UI asks for confirmation first.
    */
   resetProgress(): void;
-  /** Every character's stats, in table order, from the saved state (enabled or not). */
-  characterStats(): CharacterReport[];
+  /**
+   * Every character's stats, in table order (letters, numbers, symbols, prosigns), from the saved
+   * state, with whether its lesson is on in the saved settings.
+   */
+  characterStats(): CharacterProgress[];
   /** Which character was said for which in saved wrong answers: (played → said) pairs, most frequent first. */
   confusions(): Confusion[];
   /** The alias list the matcher uses: built-in words with the learner's changes applied. */
@@ -55,6 +59,11 @@ export interface Progress {
   removeAlias(character: string, word: string): void;
   /** Called after every change this service saves. */
   subscribe(listener: () => void): Unsubscribe;
+}
+
+export interface CharacterProgress extends CharacterReport {
+  /** Whether the character's Carousel lesson is on (it will be played next session). */
+  lessonOn: boolean;
 }
 
 export interface ProgressOptions {
@@ -81,11 +90,15 @@ export function createProgress({ storage, clock, builtInAliases = BUILTIN_ALIASE
   return {
     getSettings: () => load().settings,
     changeSettings: (change) => update((state) => ({ ...state, settings: changeSettings(state.settings, change) })).settings,
-    canTurnOffGroup,
+    canTurnOffLesson,
     resetProgress() {
       if (resetAllowed()) update(resetProgress);
     },
-    characterStats: () => characterReport(load().stats, clock.wallMs()),
+    characterStats() {
+      const state = load();
+      const on = new Set(lessonCharacters(state.settings.lessons));
+      return characterReport(state.stats, clock.wallMs()).map((r) => ({ ...r, lessonOn: on.has(r.character) }));
+    },
     confusions: () => confusionReport(load().stats),
     activeAliases: () => activeAliases(builtInAliases, load().aliases),
     aliasList: () => aliasList(builtInAliases, load().aliases),
