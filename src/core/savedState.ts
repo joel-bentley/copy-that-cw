@@ -5,9 +5,8 @@
 // that part's defaults, so a corrupted save can never stop the app from starting.
 import type { Storage } from './device';
 import { GROUPS, type AliasList, type Group } from './forms';
-import { clampTimeLimit, INITIAL_TIME_LIMIT_MS } from './timeLimit';
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export interface SavedSettings {
   wpm: number;
@@ -19,10 +18,13 @@ export interface SavedSettings {
 /** One scored trial for a character. */
 export interface Outcome {
   correct: boolean;
-  /** Correct answers: ms from tone end to answer. Null for a miss. */
-  responseMs: number | null;
-  /** The time limit the trial was played under, so strength can judge a correct answer's speed. */
-  timeLimitMs?: number;
+  /**
+   * Time to recognize: ms from tone end to voice onset, for a correct answer timed by onset.
+   * Null for a miss, and for a correct answer timed by recognition (no mic level meter).
+   */
+  ttrMs: number | null;
+  /** When the trial was scored: wall-clock ms. */
+  atMs: number;
 }
 
 export interface CharacterStats {
@@ -39,7 +41,6 @@ export interface IWasRightEntry {
 export interface SavedState {
   version: typeof SCHEMA_VERSION;
   settings: SavedSettings;
-  timeLimitMs: number;
   /** Keyed by character. Characters in disabled groups keep their entries. */
   stats: Record<string, CharacterStats>;
   iWasRightLog: IWasRightEntry[];
@@ -80,14 +81,13 @@ export function defaultSavedState(): SavedState {
   return {
     version: SCHEMA_VERSION,
     settings: { wpm: 30, toneHz: 700, sessionMinutes: 5, groups: ['letters'] },
-    timeLimitMs: INITIAL_TIME_LIMIT_MS,
     stats: {},
     iWasRightLog: [],
     aliases: { added: {}, removed: {} },
   };
 }
 
-/** Reset progress: stats, the time limit and the "I was right" log go; settings and alias changes stay. */
+/** Reset progress: stats and the "I was right" log go; settings and alias changes stay. */
 export function resetProgress(state: SavedState): SavedState {
   return { ...defaultSavedState(), settings: state.settings, aliases: state.aliases };
 }
@@ -115,13 +115,12 @@ export function updateSavedState(storage: Storage, change: (state: SavedState) =
 }
 
 export function parseSavedState(raw: unknown): SavedState {
-  const doc = migrate(raw);
+  const doc = currentDocument(raw);
   const d = defaultSavedState();
   if (!doc) return d;
   return {
     version: SCHEMA_VERSION,
     settings: parseSettings(doc.settings, d.settings),
-    timeLimitMs: isNumber(doc.timeLimitMs) ? clampTimeLimit(doc.timeLimitMs) : d.timeLimitMs,
     stats: parseStats(doc.stats),
     iWasRightLog: Array.isArray(doc.iWasRightLog) ? doc.iWasRightLog.filter(isLogEntry) : d.iWasRightLog,
     aliases: isObject(doc.aliases)
@@ -131,11 +130,11 @@ export function parseSavedState(raw: unknown): SavedState {
 }
 
 /**
- * Bring an older document up to the current schema. Add a case per version bump
- * (e.g. `if (doc.version === 1) doc = { ...doc, version: 2, newField: … }`).
- * Returns null for anything that isn't a document we understand, including a newer version.
+ * The document if it is the current version, else null. Older versions are not converted: a
+ * document from version 1 (the adaptive time limit) is ignored and the app starts from the defaults.
+ * Later versions may add sections without bumping the version, or add a conversion here.
  */
-function migrate(raw: unknown): Record<string, unknown> | null {
+function currentDocument(raw: unknown): Record<string, unknown> | null {
   if (!isObject(raw)) return null;
   if (raw.version === SCHEMA_VERSION) return raw;
   return null;
@@ -179,7 +178,7 @@ const isNumber = (v: unknown): v is number => typeof v === 'number' && Number.is
 const isOutcome = (v: unknown): v is Outcome =>
   isObject(v) &&
   typeof v.correct === 'boolean' &&
-  (v.responseMs === null || isNumber(v.responseMs)) &&
-  (v.timeLimitMs === undefined || isNumber(v.timeLimitMs));
+  (v.ttrMs === null || isNumber(v.ttrMs)) &&
+  isNumber(v.atMs);
 const isLogEntry = (v: unknown): v is IWasRightEntry =>
   isObject(v) && typeof v.heard === 'string' && typeof v.character === 'string' && isNumber(v.atMs);

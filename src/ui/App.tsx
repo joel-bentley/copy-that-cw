@@ -82,7 +82,6 @@ export function App({ engine, progress }: Core) {
       <main className="page home">
         <Readouts
           items={[
-            ['LIMIT', seconds(view.timeLimitMs)],
             ['WPM', String(settings.wpm)],
             ['TONE', String(settings.toneHz)],
           ]}
@@ -142,7 +141,6 @@ function Session({ view, engine }: { view: ViewState; engine: SessionEngine }) {
     <main className="page session">
       <Readouts
         items={[
-          ['LIMIT', seconds(view.timeLimitMs)],
           ['TX', transmitting],
           ['RX', view.phase === 'listening'],
         ]}
@@ -150,7 +148,7 @@ function Session({ view, engine }: { view: ViewState; engine: SessionEngine }) {
       <ProblemMessage problem={view.problem} />
       <div className={`crt ${crtState}`}>
         <div className="graticule" />
-        {/* Sweeps round the screen's edge over the time limit (a CSS animation, restarted each trial). */}
+        {/* Sweeps round the screen's edge over the 2 s answer limit (a CSS animation, restarted each trial). */}
         {view.timerBar && (
           <div key={view.timerBar.trial} className="sweep" style={{ animationDuration: `${view.timerBar.durationMs}ms` }} />
         )}
@@ -201,7 +199,6 @@ function SummaryScreen({ view, summary, engine }: { view: ViewState; summary: Su
   const lines = [
     '> SESSION COMPLETE',
     `> COPIED ........ ${summary.correct}/${summary.total}  (${percent}%)`,
-    `> LIMIT ......... ${seconds(summary.startTimeLimitMs)} → ${seconds(summary.endTimeLimitMs)}`,
     ...(summary.weakest.length > 0 ? [`> WEAKEST ....... ${summary.weakest.join('  ')}`] : []),
   ];
   return (
@@ -432,7 +429,7 @@ function ResetProgress({ onReset }: { onReset: () => void }) {
   if (state === 'confirming') {
     return (
       <div className="reset-confirm" role="alertdialog" aria-label="Reset progress">
-        <p>Clear all character stats, the time limit and the “I was right” log? Settings and aliases are kept.</p>
+        <p>Clear all character stats and the “I was right” log? Settings and aliases are kept.</p>
         <button
           className="btn danger solid"
           onClick={() => {
