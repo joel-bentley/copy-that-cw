@@ -223,6 +223,9 @@ const isSessionSummary = (v: unknown): v is SessionSummary =>
   isNumber(v.startMs) &&
   isNumber(v.trials) &&
   isNumber(v.correct) &&
+  v.trials >= 1 &&
+  v.correct >= 0 &&
+  v.correct <= v.trials &&
   isNumberOrNull(v.medianTtrMs) &&
   isNumberOrNull(v.percentInstant) &&
   Array.isArray(v.lessons) &&
