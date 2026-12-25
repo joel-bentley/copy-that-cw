@@ -21,6 +21,7 @@ import {
   updateSavedState,
   type SavedSettings,
   type SavedState,
+  type SessionSummary,
 } from './savedState';
 import { characterReport, type CharacterReport } from './stats';
 import { confusionReport, type Confusion } from './confusions';
@@ -36,7 +37,7 @@ export interface Progress {
   /** Whether Carousel lesson `lesson` may be turned off in `settings` (never the last one on). */
   canTurnOffLesson(settings: SavedSettings, lesson: string): boolean;
   /**
-   * Start over: clear character stats and the "I was right" log (settings and
+   * Start over: clear character stats, session summaries and the "I was right" log (settings and
    * alias changes stay). Ignored during a session; the UI asks for confirmation first.
    */
   resetProgress(): void;
@@ -45,6 +46,8 @@ export interface Progress {
    * state, with whether its lesson is on in the saved settings.
    */
   characterStats(): CharacterProgress[];
+  /** Summaries of ended sessions (for the session trend), oldest first; at most the latest 200. */
+  sessionSummaries(): SessionSummary[];
   /** Which character was said for which in saved wrong answers: (played → said) pairs, most frequent first. */
   confusions(): Confusion[];
   /** The alias list the matcher uses: built-in words with the learner's changes applied. */
@@ -99,6 +102,7 @@ export function createProgress({ storage, clock, builtInAliases = BUILTIN_ALIASE
       const on = new Set(lessonCharacters(state.settings.lessons));
       return characterReport(state.stats, clock.wallMs()).map((r) => ({ ...r, lessonOn: on.has(r.character) }));
     },
+    sessionSummaries: () => load().sessions,
     confusions: () => confusionReport(load().stats),
     activeAliases: () => activeAliases(builtInAliases, load().aliases),
     aliasList: () => aliasList(builtInAliases, load().aliases),

@@ -44,7 +44,7 @@ function speedScore(ttrMs: number): number {
 }
 
 /** The median, or null for an empty list. */
-function median(xs: number[]): number | null {
+export function median(xs: number[]): number | null {
   if (xs.length === 0) return null;
   const sorted = [...xs].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
@@ -106,4 +106,16 @@ export function weakestCharacters(stats: StatsTable, characters: readonly string
     .sort((a, b) => a.s - b.s)
     .slice(0, n)
     .map(({ ch }) => ch);
+}
+
+/**
+ * Readouts over a list of TTRs (of correct answers): their median, and the percentage (0–100) that
+ * are instant (600 ms or less). Both null for an empty list.
+ */
+export function ttrReadouts(ttrMs: readonly number[]): { medianTtrMs: number | null; percentInstant: number | null } {
+  if (ttrMs.length === 0) return { medianTtrMs: null, percentInstant: null };
+  return {
+    medianTtrMs: median([...ttrMs]),
+    percentInstant: (100 * ttrMs.filter((t) => t <= INSTANT_MS).length) / ttrMs.length,
+  };
 }

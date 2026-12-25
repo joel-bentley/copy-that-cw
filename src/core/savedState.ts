@@ -45,12 +45,38 @@ export interface IWasRightEntry {
   atMs: number;
 }
 
+/** One ended session that scored at least one trial, saved for the session trend. */
+export interface SessionSummary {
+  /** When the session started (Play from Home): wall-clock ms. */
+  startMs: number;
+  /** Scored trials. */
+  trials: number;
+  correct: number;
+  /** Median TTR of the session's correct answers that have one; null if none. */
+  medianTtrMs: number | null;
+  /** Of those answers, the percentage (0–100) at 600 ms or less; null if none. */
+  percentInstant: number | null;
+  /** The Carousel lesson ids that were on. */
+  lessons: string[];
+  wpm: number;
+}
+
+/** How many session summaries are kept: the most recent. */
+export const SESSIONS_KEPT = 200;
+
+/** Add a session summary, keeping only the most recent SESSIONS_KEPT. */
+export function addSessionSummary(sessions: readonly SessionSummary[], summary: SessionSummary): SessionSummary[] {
+  return [...sessions, summary].slice(-SESSIONS_KEPT);
+}
+
 export interface SavedState {
   version: typeof SCHEMA_VERSION;
   settings: SavedSettings;
   /** Keyed by character. Characters in lessons that are off keep their entries. */
   stats: Record<string, CharacterStats>;
   iWasRightLog: IWasRightEntry[];
+  /** Summaries of ended sessions, oldest first; at most SESSIONS_KEPT. */
+  sessions: SessionSummary[];
   /** Changes to the built-in alias list, which stays in code: words added, and built-in words removed. */
   aliases: { added: AliasList; removed: AliasList };
 }
@@ -91,11 +117,12 @@ export function defaultSavedState(): SavedState {
     settings: { wpm: 30, toneHz: 700, sessionMinutes: 5, lessons: [...DEFAULT_LESSONS] },
     stats: {},
     iWasRightLog: [],
+    sessions: [],
     aliases: { added: {}, removed: {} },
   };
 }
 
-/** Reset progress: stats and the "I was right" log go; settings and alias changes stay. */
+/** Reset progress: stats, session summaries and the "I was right" log go; settings and alias changes stay. */
 export function resetProgress(state: SavedState): SavedState {
   return { ...defaultSavedState(), settings: state.settings, aliases: state.aliases };
 }
@@ -131,6 +158,7 @@ export function parseSavedState(raw: unknown): SavedState {
     settings: parseSettings(doc.settings, d.settings),
     stats: parseStats(doc.stats),
     iWasRightLog: Array.isArray(doc.iWasRightLog) ? doc.iWasRightLog.filter(isLogEntry) : d.iWasRightLog,
+    sessions: Array.isArray(doc.sessions) ? doc.sessions.filter(isSessionSummary).slice(-SESSIONS_KEPT) : d.sessions,
     aliases: isObject(doc.aliases)
       ? { added: parseAliasList(doc.aliases.added), removed: parseAliasList(doc.aliases.removed) }
       : d.aliases,
@@ -189,3 +217,14 @@ const isOutcome = (v: unknown): v is Outcome =>
   isNumber(v.atMs);
 const isLogEntry = (v: unknown): v is IWasRightEntry =>
   isObject(v) && typeof v.heard === 'string' && typeof v.character === 'string' && isNumber(v.atMs);
+const isNumberOrNull = (v: unknown) => v === null || isNumber(v);
+const isSessionSummary = (v: unknown): v is SessionSummary =>
+  isObject(v) &&
+  isNumber(v.startMs) &&
+  isNumber(v.trials) &&
+  isNumber(v.correct) &&
+  isNumberOrNull(v.medianTtrMs) &&
+  isNumberOrNull(v.percentInstant) &&
+  Array.isArray(v.lessons) &&
+  v.lessons.every((l) => typeof l === 'string') &&
+  isNumber(v.wpm);

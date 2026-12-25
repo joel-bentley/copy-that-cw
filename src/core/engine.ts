@@ -5,9 +5,9 @@ import type { AliasList } from './forms';
 import { DEFAULT_LESSONS, lessonCharacters } from './lessons';
 import { matchAnswer, saysRight } from './matcher';
 import { createProgress, type Progress } from './progress';
-import { loadSavedState, updateSavedState, type Outcome } from './savedState';
+import { addSessionSummary, loadSavedState, updateSavedState, type Outcome } from './savedState';
 import { createScheduler } from './scheduler';
-import { amendLastOutcome, recordOutcome, strength, weakestCharacters } from './stats';
+import { amendLastOutcome, recordOutcome, strength, ttrReadouts, weakestCharacters } from './stats';
 import { TranscriptTracker } from './transcript';
 
 export interface EngineSettings {
@@ -67,6 +67,10 @@ const RUNNING: readonly Phase[] = ['starting', 'ready', 'playing', 'listening', 
 export interface Summary {
   correct: number;
   total: number;
+  /** Median TTR of this session's correct answers that have one; null if none. */
+  medianTtrMs: number | null;
+  /** Of this session's correct answers that have a TTR, the percentage (0–100) at 600 ms or less; null if none. */
+  percentInstant: number | null;
   /** Up to 3 weakest tried characters among the lessons that are on, weakest first. */
   weakest: string[];
 }
@@ -191,6 +195,8 @@ export function createSessionEngine({
   let runningSinceMs: number | null = null;
   let correctCount = 0;
   let totalCount = 0;
+  let sessionTtrs: number[] = []; // TTRs of this session's correct answers that have one
+  let sessionStartMs = 0; // wall-clock time of Play from Home: identifies the session's saved summary
   let timer: TimerId | null = null;
   let target: string | null = null; // the character being listened for
   let aliases: AliasList = {}; // the active list, re-read from the saved state each trial
@@ -277,6 +283,7 @@ export function createSessionEngine({
     }
     // Only an answer timed by voice onset has a TTR: recognition adds its own delay.
     const ttrMs = correct && onsetMs !== null ? onsetMs - toneEndMs : null;
+    if (ttrMs !== null) sessionTtrs.push(ttrMs);
     const outcome: Outcome = { correct, ttrMs, ...(said !== undefined && { said }), atMs: clock.wallMs() };
     updateSavedState(device.storage, (state) => ({
       ...state,
@@ -391,6 +398,7 @@ export function createSessionEngine({
       iWasRightLog: [...state.iWasRightLog, entry],
     }));
     if (view.phase === 'summary' && view.summary) {
+      saveSessionSummary();
       setView({ summary: { ...view.summary, ...summaryCounts() } });
     } else if (view.answer) {
       setView({ answer: { ...view.answer, correct: true } });
@@ -493,11 +501,31 @@ export function createSessionEngine({
     return {
       correct: correctCount,
       total: totalCount,
+      ...ttrReadouts(sessionTtrs),
       weakest: weakestCharacters(loadSavedState(device.storage).stats, enabledCharacters(), 3, device.clock.wallMs()),
     };
   }
 
+  /** Save this session's summary, replacing the one saved earlier for it (a miss overturned on the summary). */
+  function saveSessionSummary() {
+    const summary = {
+      startMs: sessionStartMs,
+      trials: totalCount,
+      correct: correctCount,
+      ...ttrReadouts(sessionTtrs),
+      lessons: [...settings.lessons],
+      wpm: settings.wpm,
+    };
+    updateSavedState(device.storage, (state) => {
+      const last = state.sessions[state.sessions.length - 1];
+      const earlier = last?.startMs === sessionStartMs ? state.sessions.slice(0, -1) : state.sessions;
+      return { ...state, sessions: addSessionSummary(earlier, summary) };
+    });
+  }
+
+  /** The session has ended with at least one scored trial: save its summary and show it. */
   function showSummary() {
+    saveSessionSummary();
     if (overturnable !== null) {
       iWasRightTimer = clock.setTimeout(() => {
         iWasRightTimer = null;
@@ -600,6 +628,8 @@ export function createSessionEngine({
         elapsedBeforeMs = 0;
         correctCount = 0;
         totalCount = 0;
+        sessionTtrs = [];
+        sessionStartMs = clock.wallMs();
         settings = currentSettings();
         scheduler.reset();
         run();
