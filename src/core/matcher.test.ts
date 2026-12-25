@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { matchAnswer, saysRight } from './matcher';
+import { BUILTIN_ALIASES } from './forms';
+import { charactersNamedBy, matchAnswer, saysRight } from './matcher';
 
 // Seam 2: the answer matcher, table-driven. Cases come from the spec and the Step 0 iPhone runs.
 type Expected = 'correct' | 'none' | { other: string };
@@ -86,6 +87,23 @@ const cases: [heard: string, played: string, expected: Expected][] = [
   ['9', '8', { other: '9' }],
   ['?', '/', { other: '?' }],
   ['sticks', '7', { other: '6' }],
+  // prosigns, by name only
+  ['end of message', '<AR>', 'correct'],
+  ['End of text.', '<AR>', 'correct'],
+  ['end of contact', '<SK>', 'correct'],
+  ['End of call', '<SK>', 'correct'],
+  ['new paragraph', '<BT>', 'correct'],
+  ['equals', '<BT>', 'correct'],
+  ['Equals sign', '<BT>', 'correct'],
+  ['break', '<BK>', 'correct'],
+  ['Break.', '<BK>', 'correct'],
+  // a three-word name after filler words
+  ['uh, end of message', '<AR>', 'correct'],
+  ['um I think end of contact', '<SK>', 'correct'],
+  // another prosign
+  ['end of message', '<SK>', { other: '<AR>' }],
+  ['break', '<BT>', { other: '<BK>' }],
+  ['uh end of call', '<AR>', { other: '<SK>' }],
   // nothing yet
   ['banana', 'B', 'none'],
   ['How', 'L', 'none'],
@@ -107,6 +125,28 @@ describe('matchAnswer', () => {
     expect(matchAnswer('deal', 'D', {})).toEqual({ kind: 'none' });
     expect(matchAnswer('wobble', 'W', { W: ['wobble'] })).toEqual({ kind: 'correct' });
     expect(matchAnswer('wobble', 'K', { W: ['wobble'] })).toEqual({ kind: 'other', character: 'W' });
+  });
+});
+
+const PROSIGNS = ['<AR>', '<SK>', '<BT>', '<BK>'];
+
+describe('prosigns', () => {
+  it.each(['A R', 'Alfa Romeo', 'end of transmission', 'S K', 'Sierra Kilo', 'B T', 'B K'])(
+    '"%s" is accepted for no prosign',
+    (heard) => {
+      for (const p of PROSIGNS) expect(matchAnswer(heard, p)).not.toEqual({ kind: 'correct' });
+    },
+  );
+
+  it.each([
+    ['end', []], ['of', []], ['message', []], ['text', []], ['contact', []], ['call', []],
+    ['new', []], ['paragraph', []], ['sign', []], ['equals', ['<BT>']], ['break', ['<BK>']],
+  ])('the word "%s" names no character but its own prosign, so a partial name can\'t end the trial as a miss', (word, named) => {
+    expect(charactersNamedBy(word, BUILTIN_ALIASES)).toEqual(named);
+  });
+
+  it.each(['end of', 'end of mess', 'new', 'equal'])('the start of a name, "%s", is nothing yet', (heard) => {
+    expect(matchAnswer(heard, '<AR>')).toEqual({ kind: 'none' });
   });
 });
 
