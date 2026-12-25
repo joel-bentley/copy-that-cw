@@ -35,3 +35,15 @@ _Avoid_: I-was-right window, grace period (that is the recognizer's time to repo
 **Ready pause**:
 The short pause shown as "Ready…" before the first trial and after each resume. It starts only once the microphone and the recognizer are listening, so no trial plays before the user can answer.
 _Avoid_: Countdown, warm-up
+
+**Time to recognize (TTR)**:
+How long a correct answer took: from the end of the character's tone to the moment the user starts speaking (voice onset). Judged against fixed marks: 600 ms or less is instant, 2 s or more gets no credit.
+_Avoid_: Response time, reaction time, delay
+
+**Strength**:
+How well a character is known: its recent accuracy multiplied by how close its median TTR is to instant.
+_Avoid_: Score, mastery
+
+**Carousel lesson**:
+One of the 15 character sets of the Long Island CW Club (LICW) Beginners' Carousel, labelled BC1.1 to BC2.9 (for example BC1.4 is L, C, D). The user chooses which lessons are drilled; each can be on or off independently.
+_Avoid_: Session (that is a run of drilling), group, level
