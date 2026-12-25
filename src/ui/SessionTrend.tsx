@@ -1,13 +1,15 @@
 // The Stats screen's session trend: accuracy and median TTR, one point per saved session, oldest
 // at the left. Two strips share the session axis rather than one chart with two scales.
 import type { TrendPoint } from '../core/progress';
+import { percentOrDash, secondsOrDash } from './format';
 import { trendLine, trendX, trendY, type TrendPlot } from './trendLine';
+import { TTR_MARKS, TTR_SCALE_MS } from './ttrScale';
 
 const WIDTH = 300;
 const HEIGHT = 60;
 const ACCURACY: TrendPlot = { width: WIDTH, height: HEIGHT, max: 1 };
-/** The TTR strip runs from 0 to 2.5 s, as the median TTR chart does; slower medians sit at the top. */
-const TTR: TrendPlot = { width: WIDTH, height: HEIGHT, max: 2500 };
+/** The TTR strip is on the same scale as the median TTR chart; slower medians sit at the top. */
+const TTR: TrendPlot = { width: WIDTH, height: HEIGHT, max: TTR_SCALE_MS };
 
 export function SessionTrend({ trend }: { trend: TrendPoint[] }) {
   const latest = trend[trend.length - 1];
@@ -20,20 +22,20 @@ export function SessionTrend({ trend }: { trend: TrendPoint[] }) {
         <>
           <Strip
             label="ACCURACY"
-            reading={`${Math.round(latest.accuracy * 100)}%`}
+            reading={percentOrDash(latest.accuracy)}
             values={trend.map((p) => p.accuracy)}
             plot={ACCURACY}
             marks={[{ value: 0.9, label: '90%' }]}
-            describe={`Accuracy over ${trend.length} sessions, latest ${Math.round(latest.accuracy * 100)}%`}
+            describe={`Accuracy over ${trend.length} sessions, latest ${percentOrDash(latest.accuracy)}`}
           />
           <Strip
             label="MEDIAN TTR"
-            reading={latest.medianTtrMs === null ? '—' : `${(latest.medianTtrMs / 1000).toFixed(1)} s`}
+            reading={secondsOrDash(latest.medianTtrMs)}
             values={trend.map((p) => p.medianTtrMs)}
             plot={TTR}
             marks={[
-              { value: 600, label: '0.6 s' },
-              { value: 2000, label: '2 s', limit: true },
+              { value: TTR_MARKS.instant.ms, label: TTR_MARKS.instant.label },
+              { value: TTR_MARKS.limit.ms, label: TTR_MARKS.limit.label, limit: true },
             ]}
             describe={`Median TTR over ${trend.length} sessions`}
           />

@@ -5,9 +5,9 @@ import type { AliasList } from './forms';
 import { DEFAULT_LESSONS, lessonCharacters } from './lessons';
 import { matchAnswer, saysRight } from './matcher';
 import { createProgress, type Progress } from './progress';
-import { addSessionSummary, loadSavedState, updateSavedState, type Outcome } from './savedState';
+import { addSessionSummary, loadSavedState, updateSavedState, type Outcome, type TtrReadouts } from './savedState';
 import { createScheduler } from './scheduler';
-import { amendLastOutcome, recordOutcome, strength, ttrReadouts, weakestCharacters } from './stats';
+import { amendLastOutcome, ANSWER_LIMIT_MS, recordOutcome, strength, ttrReadouts, weakestCharacters } from './stats';
 import { TranscriptTracker } from './transcript';
 
 export interface EngineSettings {
@@ -26,11 +26,8 @@ export const DEFAULT_SETTINGS: EngineSettings = {
   sessionLengthMs: 5 * 60_000,
 };
 
-/**
- * The answer limit: the voice onset must come within this long after the tone ends, the same on
- * every trial. The CRT sweep runs over it. 2 s is also where TTR stops earning speed credit.
- */
-export const ANSWER_LIMIT_MS = 2000;
+// The answer limit (the CRT sweep runs over it) is the core's 2 s TTR mark; re-exported for callers of the engine.
+export { ANSWER_LIMIT_MS };
 /** The Ready pause ("Ready…") before the first character and after each resume, once the devices are ready. */
 export const READY_MS = 1000;
 /** After a voice onset within the limit, how long the recognizer has to report a word naming a character. */
@@ -64,13 +61,10 @@ export type Phase = 'idle' | 'starting' | 'ready' | 'playing' | 'listening' | 'f
 /** Phases in which the session is running: devices on; the clock counts from 'ready' on. */
 const RUNNING: readonly Phase[] = ['starting', 'ready', 'playing', 'listening', 'feedback'];
 
-export interface Summary {
+/** The session's readouts; the TTR ones are over this session's correct answers. */
+export interface Summary extends TtrReadouts {
   correct: number;
   total: number;
-  /** Median TTR of this session's correct answers that have one; null if none. */
-  medianTtrMs: number | null;
-  /** Of this session's correct answers that have a TTR, the percentage (0–100) at 600 ms or less; null if none. */
-  percentInstant: number | null;
   /** Up to 3 weakest tried characters among the lessons that are on, weakest first. */
   weakest: string[];
 }
@@ -205,7 +199,7 @@ export function createSessionEngine({
   let unsubscribe: Unsubscribe[] = [];
   // The miss that "I was right" (button or "right") can overturn, while its window is open.
   let overturnable: { character: string; heard: string; missMs: number } | null = null;
-  let iWasRightTimer: TimerId | null = null; // the window's time limit on the summary
+  let iWasRightTimer: TimerId | null = null; // closes the overturn ("I was right") window on the summary when it times out
   // The feedback after the current trial: whether its sound (chime or spoken answer) has ended, and when.
   let feedbackSoundDone = false;
   let feedbackEndMs = 0;

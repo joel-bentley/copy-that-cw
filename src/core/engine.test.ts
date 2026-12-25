@@ -2350,6 +2350,20 @@ describe('progress: session trend', () => {
       { startMs: 3000, accuracy: 0.9, medianTtrMs: 550 },
     ]);
   });
+
+  it('drops saved sessions whose trial counts make no sense (no trials, more correct than trials, negative correct)', () => {
+    const progress = savedProgress({
+      version: 2,
+      sessions: [
+        summary(1000, 0, 0, null),
+        summary(2000, 4, 5, 700),
+        summary(3000, 4, -1, 700),
+        summary(4000, 4, 2, 800),
+      ],
+    });
+    expect(progress.sessionTrend()).toEqual([{ startMs: 4000, accuracy: 0.5, medianTtrMs: 800 }]);
+    expect(progress.sessionSummaries()).toHaveLength(1);
+  });
 });
 
 describe('progress: Home median TTR', () => {
