@@ -1,7 +1,8 @@
 // The session engine: the drill loop and trial state machine, built against the device port.
 // Pure: no browser or React imports. The UI renders `getView()` and sends commands.
 import type { Device, MicError, RecognitionResult, RecognizerError, TimerId, Unsubscribe } from './device';
-import { GROUPS, type AliasList, type Group } from './forms';
+import type { AliasList } from './forms';
+import { DEFAULT_LESSONS, lessonCharacters } from './lessons';
 import { matchAnswer, saysRight } from './matcher';
 import { createProgress, type Progress } from './progress';
 import { loadSavedState, updateSavedState } from './savedState';
@@ -12,7 +13,8 @@ import { TranscriptTracker } from './transcript';
 export interface EngineSettings {
   wpm: number;
   toneHz: number;
-  groups: Group[];
+  /** Carousel lesson ids that are on: their characters are played. */
+  lessons: readonly string[];
   /** Session length on the session clock (paused time doesn't count). */
   sessionLengthMs: number;
 }
@@ -20,7 +22,7 @@ export interface EngineSettings {
 export const DEFAULT_SETTINGS: EngineSettings = {
   wpm: 30,
   toneHz: 700,
-  groups: ['letters'],
+  lessons: DEFAULT_LESSONS,
   sessionLengthMs: 5 * 60_000,
 };
 
@@ -65,7 +67,7 @@ const RUNNING: readonly Phase[] = ['starting', 'ready', 'playing', 'listening', 
 export interface Summary {
   correct: number;
   total: number;
-  /** Up to 3 weakest tried characters among the enabled groups, weakest first. */
+  /** Up to 3 weakest tried characters among the lessons that are on, weakest first. */
   weakest: string[];
 }
 
@@ -166,7 +168,7 @@ export function createSessionEngine({
       ...DEFAULT_SETTINGS,
       wpm: saved.wpm,
       toneHz: saved.toneHz,
-      groups: saved.groups,
+      lessons: saved.lessons,
       sessionLengthMs: saved.sessionMinutes * 60_000,
       ...partial,
     };
@@ -234,7 +236,7 @@ export function createSessionEngine({
     timer = null;
   }
 
-  const enabledCharacters = (): string[] => settings.groups.flatMap((g) => GROUPS[g]);
+  const enabledCharacters = (): string[] => lessonCharacters(settings.lessons);
 
   function pickCharacter(): string {
     const { stats } = loadSavedState(device.storage);

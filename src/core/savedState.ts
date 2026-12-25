@@ -4,7 +4,8 @@
 // Reading is forgiving: a missing or unreadable document, or a bad section within it, falls back to
 // that part's defaults, so a corrupted save can never stop the app from starting.
 import type { Storage } from './device';
-import { GROUPS, type AliasList, type Group } from './forms';
+import type { AliasList } from './forms';
+import { DEFAULT_LESSONS, knownLessons } from './lessons';
 
 export const SCHEMA_VERSION = 2;
 
@@ -12,7 +13,8 @@ export interface SavedSettings {
   wpm: number;
   toneHz: number;
   sessionMinutes: number;
-  groups: Group[];
+  /** Carousel lesson ids that are on, in course order. At least one. */
+  lessons: string[];
 }
 
 /** One scored trial for a character. */
@@ -41,7 +43,7 @@ export interface IWasRightEntry {
 export interface SavedState {
   version: typeof SCHEMA_VERSION;
   settings: SavedSettings;
-  /** Keyed by character. Characters in disabled groups keep their entries. */
+  /** Keyed by character. Characters in lessons that are off keep their entries. */
   stats: Record<string, CharacterStats>;
   iWasRightLog: IWasRightEntry[];
   /** Changes to the built-in alias list, which stays in code: words added, and built-in words removed. */
@@ -57,7 +59,8 @@ export const SETTING_RANGES = {
 
 /**
  * Apply a change from the Settings screen: numbers are rounded and kept in range, and a change
- * that would turn every group off is ignored (a session always has characters).
+ * that would turn every lesson off is ignored (a session always has characters). Unknown lesson
+ * ids are dropped.
  */
 export function changeSettings(settings: SavedSettings, change: Partial<SavedSettings>): SavedSettings {
   const next = { ...settings };
@@ -65,22 +68,22 @@ export function changeSettings(settings: SavedSettings, change: Partial<SavedSet
     const v = change[key];
     if (isNumber(v)) next[key] = Math.min(SETTING_RANGES[key].max, Math.max(SETTING_RANGES[key].min, Math.round(v)));
   }
-  if (change.groups) {
-    const groups = (Object.keys(GROUPS) as Group[]).filter((g) => change.groups!.includes(g));
-    if (groups.length > 0) next.groups = groups;
+  if (Array.isArray(change.lessons)) {
+    const lessons = knownLessons(change.lessons);
+    if (lessons.length > 0) next.lessons = lessons;
   }
   return next;
 }
 
-/** Whether `group` may be turned off: never the last enabled one (a session always has characters). */
-export function canTurnOffGroup(settings: SavedSettings, group: Group): boolean {
-  return settings.groups.some((g) => g !== group);
+/** Whether `lesson` may be turned off: never the last one on (a session always has characters). */
+export function canTurnOffLesson(settings: SavedSettings, lesson: string): boolean {
+  return settings.lessons.some((l) => l !== lesson);
 }
 
 export function defaultSavedState(): SavedState {
   return {
     version: SCHEMA_VERSION,
-    settings: { wpm: 30, toneHz: 700, sessionMinutes: 5, groups: ['letters'] },
+    settings: { wpm: 30, toneHz: 700, sessionMinutes: 5, lessons: [...DEFAULT_LESSONS] },
     stats: {},
     iWasRightLog: [],
     aliases: { added: {}, removed: {} },
@@ -144,14 +147,12 @@ function parseSettings(raw: unknown, d: SavedSettings): SavedSettings {
   if (!isObject(raw)) return d;
   const inRange = (v: unknown, min: number, max: number, fallback: number) =>
     isNumber(v) && v >= min && v <= max ? v : fallback;
-  const groups = Array.isArray(raw.groups)
-    ? (Object.keys(GROUPS) as Group[]).filter((g) => (raw.groups as unknown[]).includes(g))
-    : [];
+  const lessons = Array.isArray(raw.lessons) ? knownLessons(raw.lessons) : [];
   return {
     wpm: inRange(raw.wpm, SETTING_RANGES.wpm.min, SETTING_RANGES.wpm.max, d.wpm),
     toneHz: inRange(raw.toneHz, SETTING_RANGES.toneHz.min, SETTING_RANGES.toneHz.max, d.toneHz),
     sessionMinutes: inRange(raw.sessionMinutes, SETTING_RANGES.sessionMinutes.min, SETTING_RANGES.sessionMinutes.max, d.sessionMinutes),
-    groups: groups.length > 0 ? groups : d.groups,
+    lessons: lessons.length > 0 ? lessons : d.lessons,
   };
 }
 
