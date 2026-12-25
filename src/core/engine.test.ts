@@ -1449,7 +1449,7 @@ describe('session engine: character stats', () => {
   it('lists every character, untried until it has been scored', () => {
     const { progress } = setup();
     const stats = progress.characterStats();
-    expect(stats.map((s) => s.character).join('')).toBe('ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,/?');
+    expect(stats.map((s) => s.character).join('')).toBe('ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,/?<AR><SK><BT><BK>');
     for (const s of stats) expect(s).toMatchObject({ tried: false, accuracy: null, averageResponseMs: null });
   });
 
