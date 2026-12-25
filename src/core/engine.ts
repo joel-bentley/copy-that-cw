@@ -151,7 +151,7 @@ const isMicRefused = (e: unknown) =>
 export function createSessionEngine({
   device,
   settings: partial,
-  progress = createProgress({ storage: device.storage }),
+  progress = createProgress({ storage: device.storage, clock: device.clock }),
 }: EngineOptions): SessionEngine {
   // Read from the saved settings at the start of each session; `partial` (tests) overrides them.
   let settings: EngineSettings = currentSettings();
@@ -238,7 +238,7 @@ export function createSessionEngine({
 
   function pickCharacter(): string {
     const { stats } = loadSavedState(device.storage);
-    return scheduler.pick(enabledCharacters(), (ch) => strength(stats[ch]));
+    return scheduler.pick(enabledCharacters(), (ch) => strength(stats[ch], device.clock.wallMs()));
   }
 
   async function startTrial() {
@@ -491,7 +491,7 @@ export function createSessionEngine({
     return {
       correct: correctCount,
       total: totalCount,
-      weakest: weakestCharacters(loadSavedState(device.storage).stats, enabledCharacters(), 3),
+      weakest: weakestCharacters(loadSavedState(device.storage).stats, enabledCharacters(), 3, device.clock.wallMs()),
     };
   }
 

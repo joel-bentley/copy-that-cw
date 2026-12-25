@@ -1,7 +1,7 @@
 // The learner's progress and preferences outside a session: settings, reset, character stats and the
 // accepted-mishearings list. Every change goes through one read-modify-save helper on the saved
 // state. Pure: no browser or React imports.
-import type { Storage, Unsubscribe } from './device';
+import type { Clock, Storage, Unsubscribe } from './device';
 import { BUILTIN_ALIASES, type AliasList, type Group } from './forms';
 import {
   activeAliases,
@@ -56,13 +56,15 @@ export interface Progress {
 
 export interface ProgressOptions {
   storage: Storage;
+  /** The device clock: strength fades with wall-clock time since a character was last heard. */
+  clock: Pick<Clock, 'wallMs'>;
   /** The built-in alias list (from code); the learner's saved changes are applied to it. */
   builtInAliases?: AliasList;
   /** False while a session is in progress: reset is refused then. */
   resetAllowed?: () => boolean;
 }
 
-export function createProgress({ storage, builtInAliases = BUILTIN_ALIASES, resetAllowed = () => true }: ProgressOptions): Progress {
+export function createProgress({ storage, clock, builtInAliases = BUILTIN_ALIASES, resetAllowed = () => true }: ProgressOptions): Progress {
   const listeners = new Set<() => void>();
   const load = () => loadSavedState(storage);
 
@@ -80,7 +82,7 @@ export function createProgress({ storage, builtInAliases = BUILTIN_ALIASES, rese
     resetProgress() {
       if (resetAllowed()) update(resetProgress);
     },
-    characterStats: () => characterReport(load().stats),
+    characterStats: () => characterReport(load().stats, clock.wallMs()),
     activeAliases: () => activeAliases(builtInAliases, load().aliases),
     aliasList: () => aliasList(builtInAliases, load().aliases),
     aliasSuggestions() {
