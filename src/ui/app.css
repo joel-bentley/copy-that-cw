@@ -236,6 +236,10 @@ button {
   vector-effect: non-scaling-stroke;
   filter: drop-shadow(0 0 3px var(--phosphor));
 }
+.answer > span.prosign {
+  font-size: 5.5rem;
+  margin-top: -1.5rem;
+}
 .answer .trace {
   animation: draw 0.5s ease-out;
 }
@@ -366,6 +370,9 @@ button {
 }
 .inspect .readouts {
   grid-column: 1 / -1;
+}
+.inspect-char.prosign {
+  font-size: 2rem;
 }
 .matrix {
   list-style: none;
@@ -505,7 +512,7 @@ button {
   margin: 0;
   padding: 0;
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 0.5rem;
 }
 .group-toggle {
@@ -624,4 +631,13 @@ button {
   .printout .cursor {
     animation: none;
   }
+}
+.confusion-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  font-size: 0.9rem;
 }

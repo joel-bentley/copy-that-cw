@@ -1268,6 +1268,87 @@ describe('session engine: fixed answer limit', () => {
 const savedOutcomes = (device: FakeDevice, ch: string) =>
   (device.storage.doc as { stats: Record<string, { recent: unknown[] }> }).stats[ch].recent;
 
+describe('session engine: confusions', () => {
+  it('a wrong answer saves the character said', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    const ch = await nextTrial(device);
+    device.recognizer.emit(0, NATO[otherLetter(ch)]);
+    expect(savedOutcomes(device, ch)).toEqual([
+      { correct: false, ttrMs: null, said: otherLetter(ch), atMs: device.clock.wallMs() },
+    ]);
+  });
+
+  it('the progress service reports (played → said) pairs with counts, most frequent first', () => {
+    const miss = (said?: string) => ({ correct: false, ttrMs: null, ...(said && { said }), atMs: 1 });
+    const hit = { correct: true, ttrMs: 400, atMs: 1 };
+    const progress = savedProgress({
+      version: 2,
+      stats: {
+        V: { recent: [miss('Z'), hit, miss('Z'), miss('B'), miss('Z'), miss()] },
+        L: { recent: [miss('H'), miss('H'), hit] },
+        E: { recent: [hit, miss()] },
+      },
+    });
+    expect(progress.confusions()).toEqual([
+      { played: 'V', said: 'Z', count: 3 },
+      { played: 'L', said: 'H', count: 2 },
+      { played: 'V', said: 'B', count: 1 },
+    ]);
+  });
+
+  it('the Confusions report is empty with no wrong answers, and counts wrong answers from drills', async () => {
+    const { device, engine, progress } = setup();
+    expect(progress.confusions()).toEqual([]);
+    engine.play();
+    await nextTrial(device);
+    await device.clock.advance(ANSWER_LIMIT_MS); // a timeout: no confusion
+    expect(progress.confusions()).toEqual([]);
+    await device.audio.finish();
+    await device.clock.advance(1000);
+    const next = await nextTrial(device);
+    device.recognizer.emit(0, NATO[otherLetter(next)]);
+    expect(progress.confusions()).toEqual([{ played: next, said: otherLetter(next), count: 1 }]);
+  });
+
+  it('a timeout, and an onset with no word naming a character, save no character said', async () => {
+    const timeout = setup();
+    timeout.engine.play();
+    const timedOut = await nextTrial(timeout.device);
+    await timeout.device.clock.advance(ANSWER_LIMIT_MS);
+    expect(savedOutcomes(timeout.device, timedOut)).toEqual([
+      { correct: false, ttrMs: null, atMs: timeout.device.clock.wallMs() },
+    ]);
+
+    const cough = setup();
+    cough.engine.play();
+    const coughed = await nextTrial(cough.device);
+    await cough.device.clock.advance(500);
+    cough.device.mic.emitOnset();
+    cough.device.recognizer.emit(0, 'banana');
+    await cough.device.clock.advance(2500); // the grace period ends
+    expect(savedOutcomes(cough.device, coughed)).toEqual([
+      { correct: false, ttrMs: null, atMs: cough.device.clock.wallMs() },
+    ]);
+  });
+
+  it('a Correction clears the character said: the button, or saying "right"', async () => {
+    for (const correct of ['button', 'voice'] as const) {
+      const { device, engine } = setup();
+      engine.play();
+      const ch = await nextTrial(device);
+      device.recognizer.emit(0, NATO[otherLetter(ch)]);
+      const missedAt = device.clock.wallMs();
+      if (correct === 'button') engine.iWasRight();
+      else {
+        await device.audio.finish();
+        device.recognizer.emit(1, 'right');
+      }
+      expect(savedOutcomes(device, ch)).toEqual([{ correct: true, ttrMs: null, atMs: missedAt }]);
+    }
+  });
+});
+
 describe('session engine: saved state', () => {
   it('saves one document with schema version 2 after each trial, with no time limit in it', async () => {
     const { device, engine } = setup();
@@ -1514,7 +1595,7 @@ describe('session engine: character stats', () => {
   it('lists every character, untried until it has been scored', () => {
     const { progress } = setup();
     const stats = progress.characterStats();
-    expect(stats.map((s) => s.character).join('')).toBe('ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,/?');
+    expect(stats.map((s) => s.character).join('')).toBe('ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,/?<AR><SK><BT><BK>');
     for (const s of stats) expect(s).toMatchObject({ tried: false, strength: 0, accuracy: null, medianTtrMs: null });
   });
 
@@ -2378,5 +2459,59 @@ describe('session engine: mishearing list', () => {
     expect(updated.aliasList()).toEqual([
       { character: '5', aliases: [{ word: 'fist', builtIn: true }, { word: 'fifes', builtIn: true }] },
     ]);
+  });
+});
+
+describe('session engine: prosigns', () => {
+  const PROSIGN_NAMES: Record<string, string> = {
+    '<AR>': 'end of message', '<SK>': 'end of contact', '<BT>': 'new paragraph', '<BK>': 'break',
+  };
+
+  it('with the Prosigns switch on, prosigns are played and accepted by name', async () => {
+    const { device, engine } = setup({ groups: ['prosigns'], sessionLengthMs: 3_600_000 });
+    engine.play();
+    const seen = new Set<string>();
+    for (let i = 0; i < 12; i++) {
+      const ch = await nextTrial(device);
+      expect(Object.keys(PROSIGN_NAMES)).toContain(ch);
+      seen.add(ch);
+      device.recognizer.emit(i, `uh ${PROSIGN_NAMES[ch]}`);
+      expect(engine.getView()).toMatchObject({ phase: 'feedback', answer: { character: ch, correct: true } });
+      await device.audio.finish(); // chime
+    }
+    expect(seen.size).toBeGreaterThan(1);
+  });
+
+  it('a miss on a prosign plays its spoken answer', async () => {
+    const { device, engine } = setup({ groups: ['prosigns'], sessionLengthMs: 3_600_000 });
+    engine.play();
+    for (const [i, target] of Object.keys(PROSIGN_NAMES).entries()) {
+      await trialFor(device, target);
+      device.recognizer.emit(500 + i, 'Alfa Romeo'); // names A: a miss
+      expect(engine.getView().answer).toMatchObject({ character: target, correct: false });
+      expect(device.audio.playing).toEqual({ kind: 'spoken-answer', ch: target });
+      await device.audio.finish();
+    }
+  });
+
+  it('a missed prosign can be overturned by saying "right"', async () => {
+    const { device, engine } = setup({ groups: ['prosigns'] });
+    engine.play();
+    const ch = await nextTrial(device);
+    device.recognizer.emit(0, 'end of transmission');
+    device.recognizer.emit(0, 'end of transmission', { final: true });
+    await device.clock.advance(10_000); // times out: a miss
+    expect(engine.getView().answer).toMatchObject({ character: ch, correct: false });
+    await device.audio.finish(); // spoken answer
+    device.recognizer.emit(1, 'I was right');
+    expect(engine.getView().answer).toMatchObject({ character: ch, correct: true });
+    expect(device.storage.doc).toMatchObject({ iWasRightLog: [{ heard: 'end of transmission', character: ch }] });
+  });
+
+  it('the Prosigns switch is off by default, and turning it on is saved', () => {
+    const { device, progress } = setup();
+    expect(progress.getSettings().groups).toEqual(['letters']);
+    progress.changeSettings({ groups: ['letters', 'prosigns'] });
+    expect(savedProgress(device.storage.doc).getSettings().groups).toEqual(['letters', 'prosigns']);
   });
 });

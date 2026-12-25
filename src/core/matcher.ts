@@ -22,13 +22,13 @@ export function normalize(s: string): string {
     .trim();
 }
 
-/** The whole text, then its last 2 words, then its last word. */
+/** The whole text, then its last 3 words ("uh, end of message"), last 2 words, and last word. */
 function candidates(text: string): string[] {
   const n = normalize(text);
   if (!n) return [];
   const words = n.split(' ');
   const out = [n];
-  for (const k of [2, 1]) if (words.length > k) out.push(words.slice(-k).join(' '));
+  for (const k of [3, 2, 1]) if (words.length > k) out.push(words.slice(-k).join(' '));
   return out;
 }
 
@@ -58,7 +58,7 @@ export function charactersNamedBy(text: string, aliases: AliasList): string[] {
 
 /**
  * Match new transcript text against the played character. Target-aware: if the whole text or
- * its last 1–2 words is any of the target's forms or aliases it is correct, so ambiguous words
+ * its last 1–3 words is any of the target's forms or aliases it is correct, so ambiguous words
  * ("oh") count for every character they name. Otherwise it reports another character it names,
  * or nothing yet.
  */

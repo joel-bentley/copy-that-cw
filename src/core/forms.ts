@@ -1,11 +1,13 @@
 // The characters and the words that name them. Pure: no browser or React imports.
 
-export type Group = 'letters' | 'numbers' | 'symbols';
+export type Group = 'letters' | 'numbers' | 'symbols' | 'prosigns';
 
 export const GROUPS: Readonly<Record<Group, readonly string[]>> = {
   letters: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split(''),
   numbers: '0123456789'.split(''),
   symbols: ['.', ',', '/', '?'],
+  // The LICW Beginners' Carousel prosigns. The id is the letters in angle brackets.
+  prosigns: ['<AR>', '<SK>', '<BT>', '<BK>'],
 };
 
 /** Character → alias words that count as that character. */
@@ -38,6 +40,17 @@ const PLAIN: Readonly<Record<string, readonly string[]>> = {
   '.': ['.', 'dot'], ',': [','], '/': ['/'], '?': ['?'],
 };
 
+/**
+ * Prosigns are answered by name only: no letter pairs ("A R"), and no "end of transmission",
+ * which people use for both <AR> and <SK>. No word in these names is another character's form.
+ */
+const PROSIGN_NAMES: Readonly<Record<string, readonly string[]>> = {
+  '<AR>': ['end of message', 'end of text'],
+  '<SK>': ['end of contact', 'end of call'],
+  '<BT>': ['new paragraph', 'equals', 'equals sign'],
+  '<BK>': ['break'],
+};
+
 /** Mishearings found in the Step 0 iPhone runs. None is another character's answer. */
 export const BUILTIN_ALIASES: AliasList = {
   '6': ['sticks'],
@@ -52,20 +65,23 @@ export const BUILTIN_ALIASES: AliasList = {
 
 /** Every built-in way of saying a character (not including aliases). */
 export function answerForms(ch: string): readonly string[] {
-  return [...(NATO[ch] ?? []), ...(PLAIN[ch] ?? [])];
+  return [...(NATO[ch] ?? []), ...(PLAIN[ch] ?? []), ...(PROSIGN_NAMES[ch] ?? [])];
 }
 
 /** All characters, in table order. */
-export const ALL_CHARACTERS: readonly string[] = [...GROUPS.letters, ...GROUPS.numbers, ...GROUPS.symbols];
+export const ALL_CHARACTERS: readonly string[] = [
+  ...GROUPS.letters, ...GROUPS.numbers, ...GROUPS.symbols, ...GROUPS.prosigns,
+];
 
 const SPOKEN: Readonly<Record<string, string>> = {
   // Plain names for numbers: NATO number words ("Niner", "Fower") are still accepted, but not said.
   '0': 'Zero', '1': 'One', '2': 'Two', '3': 'Three', '4': 'Four',
   '5': 'Five', '6': 'Six', '7': 'Seven', '8': 'Eight', '9': 'Nine',
   '.': 'Period', ',': 'Comma', '/': 'Slash', '?': 'Question mark',
+  '<AR>': 'End of message', '<SK>': 'End of contact', '<BT>': 'New paragraph', '<BK>': 'Break',
 };
 
-/** The spoken answer after a miss: NATO words for letters, plain names for numbers, names for symbols. */
+/** The spoken answer after a miss: NATO words for letters, plain names for numbers, names for symbols and prosigns. */
 export function spokenAnswer(ch: string): string {
   const spoken = SPOKEN[ch];
   if (spoken) return spoken;
