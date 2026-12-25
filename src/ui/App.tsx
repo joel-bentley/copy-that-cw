@@ -1,7 +1,7 @@
 import { useState, useSyncExternalStore } from 'react';
 import type { Core } from '../core/app';
 import type { Problem, SessionEngine, Summary, ViewState } from '../core/engine';
-import { LESSONS, type Lesson } from '../core/lessons';
+import { LESSON_BLOCKS, LESSONS, type Lesson } from '../core/lessons';
 import { morseCode } from '../core/morse';
 import type { CharacterProgress, Progress, TrendPoint } from '../core/progress';
 import { SETTING_RANGES, type SavedSettings } from '../core/savedState';
@@ -335,8 +335,8 @@ function TtrChart({ stats }: { stats: CharacterReport[] }) {
 
 /** A lesson's toggle label: "BC1.4 · L C D", prosigns with their overbar. */
 const lessonLabel = (l: Lesson) => `${l.id} · ${l.characters.map(displayCharacter).join(' ')}`;
-/** The Carousel's two blocks, BC1 and BC2. */
-const LESSON_BLOCKS = ['BC1', 'BC2'].map((block) => ({ block, lessons: LESSONS.filter((l) => l.id.startsWith(`${block}.`)) }));
+/** The lessons grouped by Carousel block, in course order. */
+const LESSONS_BY_BLOCK = LESSON_BLOCKS.map((block) => ({ block, lessons: LESSONS.filter((l) => l.block === block) }));
 
 function SettingsScreen({ progress, onBack }: { progress: Progress; onBack: () => void }) {
   const [settings, setSettings] = useState<SavedSettings>(() => progress.getSettings());
@@ -374,7 +374,7 @@ function SettingsScreen({ progress, onBack }: { progress: Progress; onBack: () =
       </section>
       <section className="panel-section lessons">
         <h2>LICW BEGINNERS' CAROUSEL</h2>
-        {LESSON_BLOCKS.map(({ block, lessons }) => (
+        {LESSONS_BY_BLOCK.map(({ block, lessons }) => (
           <fieldset key={block} className="lesson-block">
             <legend className="visually-hidden">{block}</legend>
             {lessons.map((l) => {
