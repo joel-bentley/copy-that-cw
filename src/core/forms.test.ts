@@ -15,11 +15,25 @@ describe('spoken answer', () => {
   ])('a letter is said by its NATO word, a symbol by its name: %s → "%s"', (ch, spoken) => {
     expect(spokenAnswer(ch)).toBe(spoken);
   });
+
+  it.each([
+    ['<AR>', 'End of message'], ['<SK>', 'End of contact'], ['<BT>', 'New paragraph'], ['<BK>', 'Break'],
+  ])('a prosign is said by its name: %s → "%s"', (ch, spoken) => {
+    expect(spokenAnswer(ch)).toBe(spoken);
+  });
+});
+
+describe('character table', () => {
+  it('lists letters, then numbers, then symbols, then the prosigns', () => {
+    expect(ALL_CHARACTERS.slice(-6)).toEqual(['/', '?', '<AR>', '<SK>', '<BT>', '<BK>']);
+    expect(ALL_CHARACTERS).toHaveLength(44);
+  });
 });
 
 describe('spoken answer file', () => {
   it.each([
     ['B', 'bravo.mp3'], ['X', 'x-ray.mp3'], ['9', 'nine.mp3'], ['?', 'question-mark.mp3'], ['/', 'slash.mp3'],
+    ['<AR>', 'end-of-message.mp3'], ['<SK>', 'end-of-contact.mp3'], ['<BT>', 'new-paragraph.mp3'], ['<BK>', 'break.mp3'],
   ])('is named for the spoken answer: %s → %s', (ch, file) => {
     expect(spokenAnswerFile(ch)).toBe(file);
   });
