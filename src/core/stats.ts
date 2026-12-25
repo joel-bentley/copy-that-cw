@@ -1,19 +1,20 @@
 // Per-character stats: recording scored trials and deriving strength, accuracy and response time.
-// Pure: no browser imports. The formula is tuned through engine behaviour tests, not pinned here.
+// Pure: no browser imports. Strength is on the fixed TTR scale (see DESIGN.md, "Time to recognize and strength").
 import { ALL_CHARACTERS } from './forms';
 import type { CharacterStats, Outcome } from './savedState';
 
-/** How many recent outcomes are kept per character. */
+/** How many recent outcomes are kept per character (more than strength uses, so Stats has more to show). */
 const RECENT_KEPT = 20;
-/** Each older outcome counts this much less than the one after it. */
-const RECENCY_DECAY = 0.8;
-/** An untried character's strength, and the pull every character's strength has toward it. */
-const PRIOR_STRENGTH = 0.4;
-const PRIOR_WEIGHT = 0.5;
-/** A correct answer right at the limit scores this much less than an instant one. */
-const SLOWNESS_PENALTY = 0.6;
-/** The fixed answer limit, which a correct answer's TTR is judged against (until strength moves to the TTR scale). */
+/** Strength is judged over this many of the most recent trials. */
+const STRENGTH_WINDOW = 10;
+/** Below this many trials, strength is scaled down in proportion. */
+const FULL_TRIALS = 5;
+/** A median TTR at or under this is instant: speed score 1. */
+const INSTANT_MS = 600;
+/** A median TTR at or over this (the answer limit) scores 0. */
 const LIMIT_MS = 2000;
+/** Strength halves for every this many ms since the character was last heard. */
+const HALF_LIFE_MS = 7 * 24 * 60 * 60 * 1000;
 
 export type StatsTable = Record<string, CharacterStats>;
 
@@ -35,60 +36,73 @@ export function amendLastOutcome(stats: StatsTable, ch: string, change: (o: Outc
   return { ...stats, [ch]: { ...entry, recent } };
 }
 
-/** How well one trial went, 0 … 1: a miss is 0, a correct answer scores less the closer it came to the limit. */
-function score(o: Outcome): number {
-  if (!o.correct) return 0;
-  if (o.ttrMs === null) return 1 - SLOWNESS_PENALTY / 2;
-  return 1 - SLOWNESS_PENALTY * Math.min(1, Math.max(0, o.ttrMs / LIMIT_MS));
+/** 1 at 600 ms or less, 0 at 2 s or more, on a log scale in between. */
+function speedScore(ttrMs: number): number {
+  if (ttrMs <= INSTANT_MS) return 1;
+  if (ttrMs >= LIMIT_MS) return 0;
+  return Math.log(LIMIT_MS / ttrMs) / Math.log(LIMIT_MS / INSTANT_MS);
 }
 
-/** 0 (weak) … 1 (strong): recency-weighted trial scores, pulled toward a prior while there are few. */
-export function strength(entry: CharacterStats | undefined): number {
-  let total = PRIOR_STRENGTH * PRIOR_WEIGHT;
-  let weights = PRIOR_WEIGHT;
-  let w = 1;
-  const recent = entry?.recent ?? [];
-  for (let i = recent.length - 1; i >= 0; i--) {
-    total += score(recent[i]) * w;
-    weights += w;
-    w *= RECENCY_DECAY;
-  }
-  return total / weights;
+/** The median, or null for an empty list. */
+function median(xs: number[]): number | null {
+  if (xs.length === 0) return null;
+  const sorted = [...xs].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+/** TTRs of the correct answers that have one. */
+const ttrs = (outcomes: readonly Outcome[]) =>
+  outcomes.filter((o) => o.correct && o.ttrMs !== null).map((o) => o.ttrMs as number);
+
+/**
+ * 0 (weak) … 1 (strong), at wall-clock time `nowMs`: over the last 10 trials, accuracy × the speed
+ * score of the median TTR (accuracy alone if none has a TTR), scaled down below 5 trials, and halved
+ * for every 7 days since the character was last heard. Untried: 0.
+ */
+export function strength(entry: CharacterStats | undefined, nowMs: number): number {
+  const last = (entry?.recent ?? []).slice(-STRENGTH_WINDOW);
+  if (last.length === 0) return 0;
+  const accuracy = last.filter((o) => o.correct).length / last.length;
+  const m = median(ttrs(last));
+  const speed = m === null ? 1 : speedScore(m);
+  const base = accuracy * speed * Math.min(1, last.length / FULL_TRIALS);
+  const sinceMs = Math.max(0, nowMs - last[last.length - 1].atMs);
+  return base * 0.5 ** (sinceMs / HALF_LIFE_MS);
 }
 
 export interface CharacterReport {
   character: string;
   /** False until the character has a scored trial. */
   tried: boolean;
-  /** 0 (weak) … 1 (strong); null if untried. */
-  strength: number | null;
+  /** 0 (weak) … 1 (strong); 0 if untried. */
+  strength: number;
   /** Share correct over the recent outcomes; null if untried. */
   accuracy: number | null;
-  /** Mean TTR of the recent correct answers that have one; null if none. */
-  averageResponseMs: number | null;
+  /** Median TTR of the recent correct answers that have one; null if none. */
+  medianTtrMs: number | null;
 }
 
-/** One entry per character, in table order (letters, numbers, symbols). */
-export function characterReport(stats: StatsTable): CharacterReport[] {
+/** One entry per character, in table order (letters, numbers, symbols), at wall-clock time `nowMs`. */
+export function characterReport(stats: StatsTable, nowMs: number): CharacterReport[] {
   return ALL_CHARACTERS.map((character) => {
     const recent = stats[character]?.recent ?? [];
-    if (recent.length === 0) return { character, tried: false, strength: null, accuracy: null, averageResponseMs: null };
-    const times = recent.filter((o) => o.correct && o.ttrMs !== null).map((o) => o.ttrMs as number);
+    if (recent.length === 0) return { character, tried: false, strength: 0, accuracy: null, medianTtrMs: null };
     return {
       character,
       tried: true,
-      strength: strength(stats[character]),
+      strength: strength(stats[character], nowMs),
       accuracy: recent.filter((o) => o.correct).length / recent.length,
-      averageResponseMs: times.length > 0 ? times.reduce((a, b) => a + b, 0) / times.length : null,
+      medianTtrMs: median(ttrs(recent)),
     };
   });
 }
 
 /** The `n` weakest tried characters among `characters`, weakest first. */
-export function weakestCharacters(stats: StatsTable, characters: readonly string[], n: number): string[] {
+export function weakestCharacters(stats: StatsTable, characters: readonly string[], n: number, nowMs: number): string[] {
   return characters
     .filter((ch) => (stats[ch]?.recent.length ?? 0) > 0)
-    .map((ch) => ({ ch, s: strength(stats[ch]) }))
+    .map((ch) => ({ ch, s: strength(stats[ch], nowMs) }))
     .sort((a, b) => a.s - b.s)
     .slice(0, n)
     .map(({ ch }) => ch);

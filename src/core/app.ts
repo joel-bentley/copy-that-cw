@@ -21,6 +21,7 @@ export interface CoreOptions {
 export function createCore({ device, settings, builtInAliases }: CoreOptions): Core {
   const progress = createProgress({
     storage: device.storage,
+    clock: device.clock,
     builtInAliases,
     resetAllowed: () => engine.getView().phase === 'idle',
   });

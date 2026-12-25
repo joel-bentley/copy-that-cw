@@ -249,8 +249,8 @@ function StatsScreen({
         <Readouts
           items={[
             ['ACCURACY', percentOrDash(s.accuracy)],
-            ['AVG TIME', s.averageResponseMs === null ? '—' : seconds(s.averageResponseMs)],
-            ['STRENGTH', percentOrDash(s.strength)],
+            ['MEDIAN TTR', s.medianTtrMs === null ? '—' : seconds(s.medianTtrMs)],
+            ['STRENGTH', percentOrDash(s.tried ? s.strength : null)],
           ]}
         />
       </section>
@@ -260,7 +260,7 @@ function StatsScreen({
             <button
               className={x.tried ? '' : 'untried'}
               aria-pressed={x.character === selected}
-              style={{ ['--strength' as string]: x.strength ?? 0 }}
+              style={{ ['--strength' as string]: x.strength }}
               onClick={() => setSelected(x.character)}
             >
               {displayCharacter(x.character)}
@@ -269,11 +269,53 @@ function StatsScreen({
         ))}
       </ul>
       <p className="legend">BRIGHTER = STRONGER · TAP A CHARACTER</p>
+      <TtrChart stats={stats} />
       <Confusions confusions={confusions} />
       <button className="btn" onClick={onBack}>
         ◀ BACK
       </button>
     </main>
+  );
+}
+
+/** The chart's scale runs from 0 to this; slower medians are drawn at the end. */
+const TTR_SCALE_MS = 2500;
+const ttrPercent = (ms: number) => `${(Math.min(ms, TTR_SCALE_MS) / TTR_SCALE_MS) * 100}%`;
+
+/** Each character's median TTR as a bar, against lines at 600 ms (instant) and 2 s (the limit). */
+function TtrChart({ stats }: { stats: CharacterReport[] }) {
+  const timed = stats.filter((x) => x.medianTtrMs !== null);
+  return (
+    <section className="panel-section ttr-chart">
+      <h2>MEDIAN TTR</h2>
+      {timed.length === 0 ? (
+        <p className="note">No timed answers yet.</p>
+      ) : (
+        <div className="ttr-plot">
+          <div className="ttr-overlay" aria-hidden="true">
+            <span className="ttr-line" style={{ left: ttrPercent(600) }} />
+            <span className="ttr-line limit" style={{ left: ttrPercent(2000) }} />
+          </div>
+          <ul>
+            {timed.map((x) => (
+              <li key={x.character} aria-label={`${displayCharacter(x.character)}: ${seconds(x.medianTtrMs!)}`}>
+                <span className="ttr-char">{displayCharacter(x.character)}</span>
+                <span className="ttr-track">
+                  <span
+                    className={'ttr-bar' + (x.medianTtrMs! <= 600 ? ' instant' : '')}
+                    style={{ width: ttrPercent(x.medianTtrMs!) }}
+                  />
+                </span>
+              </li>
+            ))}
+          </ul>
+          <div className="ttr-axis" aria-hidden="true">
+            <span style={{ left: ttrPercent(600) }}>0.6 s</span>
+            <span style={{ left: ttrPercent(2000) }}>2 s</span>
+          </div>
+        </div>
+      )}
+    </section>
   );
 }
 
