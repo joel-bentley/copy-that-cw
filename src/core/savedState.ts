@@ -25,6 +25,11 @@ export interface Outcome {
    * Null for a miss, and for a correct answer timed by recognition (no mic level meter).
    */
   ttrMs: number | null;
+  /**
+   * A wrong answer that named a character: the character said. Absent for a timeout, a correct
+   * answer, or a miss overturned by a Correction.
+   */
+  said?: string;
   /** When the trial was scored: wall-clock ms. */
   atMs: number;
 }
@@ -180,6 +185,7 @@ const isOutcome = (v: unknown): v is Outcome =>
   isObject(v) &&
   typeof v.correct === 'boolean' &&
   (v.ttrMs === null || isNumber(v.ttrMs)) &&
+  (v.said === undefined || typeof v.said === 'string') &&
   isNumber(v.atMs);
 const isLogEntry = (v: unknown): v is IWasRightEntry =>
   isObject(v) && typeof v.heard === 'string' && typeof v.character === 'string' && isNumber(v.atMs);

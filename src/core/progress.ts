@@ -1,7 +1,7 @@
 // The learner's progress and preferences outside a session: settings, reset, character stats and the
 // accepted-mishearings list. Every change goes through one read-modify-save helper on the saved
 // state. Pure: no browser or React imports.
-import type { Storage, Unsubscribe } from './device';
+import type { Clock, Storage, Unsubscribe } from './device';
 import { BUILTIN_ALIASES, type AliasList } from './forms';
 import { lessonCharacters } from './lessons';
 import {
@@ -23,6 +23,7 @@ import {
   type SavedState,
 } from './savedState';
 import { characterReport, type CharacterReport } from './stats';
+import { confusionReport, type Confusion } from './confusions';
 
 export interface Progress {
   /** The saved settings (what the next session will use). */
@@ -44,6 +45,8 @@ export interface Progress {
    * state, with whether its lesson is on in the saved settings.
    */
   characterStats(): CharacterProgress[];
+  /** Which character was said for which in saved wrong answers: (played → said) pairs, most frequent first. */
+  confusions(): Confusion[];
   /** The alias list the matcher uses: built-in words with the learner's changes applied. */
   activeAliases(): AliasList;
   /** The accepted mishearings, grouped by character in table order. */
@@ -65,13 +68,15 @@ export interface CharacterProgress extends CharacterReport {
 
 export interface ProgressOptions {
   storage: Storage;
+  /** The device clock: strength fades with wall-clock time since a character was last heard. */
+  clock: Pick<Clock, 'wallMs'>;
   /** The built-in alias list (from code); the learner's saved changes are applied to it. */
   builtInAliases?: AliasList;
   /** False while a session is in progress: reset is refused then. */
   resetAllowed?: () => boolean;
 }
 
-export function createProgress({ storage, builtInAliases = BUILTIN_ALIASES, resetAllowed = () => true }: ProgressOptions): Progress {
+export function createProgress({ storage, clock, builtInAliases = BUILTIN_ALIASES, resetAllowed = () => true }: ProgressOptions): Progress {
   const listeners = new Set<() => void>();
   const load = () => loadSavedState(storage);
 
@@ -92,8 +97,9 @@ export function createProgress({ storage, builtInAliases = BUILTIN_ALIASES, rese
     characterStats() {
       const state = load();
       const on = new Set(lessonCharacters(state.settings.lessons));
-      return characterReport(state.stats).map((r) => ({ ...r, lessonOn: on.has(r.character) }));
+      return characterReport(state.stats, clock.wallMs()).map((r) => ({ ...r, lessonOn: on.has(r.character) }));
     },
+    confusions: () => confusionReport(load().stats),
     activeAliases: () => activeAliases(builtInAliases, load().aliases),
     aliasList: () => aliasList(builtInAliases, load().aliases),
     aliasSuggestions() {

@@ -30,7 +30,7 @@ function setup(settings?: Partial<EngineSettings>, seed = 1) {
 }
 
 /** The progress service over a saved document, as a fresh app start would see it. */
-const savedProgress = (saved: unknown) => createProgress({ storage: createFakeDevice({ saved }).storage });
+const savedProgress = (saved: unknown) => createProgress(createFakeDevice({ saved }));
 
 /** Advance time until a character tone is playing; returns it. */
 async function untilTone(device: FakeDevice): Promise<string> {
@@ -1268,6 +1268,87 @@ describe('session engine: fixed answer limit', () => {
 const savedOutcomes = (device: FakeDevice, ch: string) =>
   (device.storage.doc as { stats: Record<string, { recent: unknown[] }> }).stats[ch].recent;
 
+describe('session engine: confusions', () => {
+  it('a wrong answer saves the character said', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    const ch = await nextTrial(device);
+    device.recognizer.emit(0, NATO[otherLetter(ch)]);
+    expect(savedOutcomes(device, ch)).toEqual([
+      { correct: false, ttrMs: null, said: otherLetter(ch), atMs: device.clock.wallMs() },
+    ]);
+  });
+
+  it('the progress service reports (played → said) pairs with counts, most frequent first', () => {
+    const miss = (said?: string) => ({ correct: false, ttrMs: null, ...(said && { said }), atMs: 1 });
+    const hit = { correct: true, ttrMs: 400, atMs: 1 };
+    const progress = savedProgress({
+      version: 2,
+      stats: {
+        V: { recent: [miss('Z'), hit, miss('Z'), miss('B'), miss('Z'), miss()] },
+        L: { recent: [miss('H'), miss('H'), hit] },
+        E: { recent: [hit, miss()] },
+      },
+    });
+    expect(progress.confusions()).toEqual([
+      { played: 'V', said: 'Z', count: 3 },
+      { played: 'L', said: 'H', count: 2 },
+      { played: 'V', said: 'B', count: 1 },
+    ]);
+  });
+
+  it('the Confusions report is empty with no wrong answers, and counts wrong answers from drills', async () => {
+    const { device, engine, progress } = setup();
+    expect(progress.confusions()).toEqual([]);
+    engine.play();
+    await nextTrial(device);
+    await device.clock.advance(ANSWER_LIMIT_MS); // a timeout: no confusion
+    expect(progress.confusions()).toEqual([]);
+    await device.audio.finish();
+    await device.clock.advance(1000);
+    const next = await nextTrial(device);
+    device.recognizer.emit(0, NATO[otherLetter(next)]);
+    expect(progress.confusions()).toEqual([{ played: next, said: otherLetter(next), count: 1 }]);
+  });
+
+  it('a timeout, and an onset with no word naming a character, save no character said', async () => {
+    const timeout = setup();
+    timeout.engine.play();
+    const timedOut = await nextTrial(timeout.device);
+    await timeout.device.clock.advance(ANSWER_LIMIT_MS);
+    expect(savedOutcomes(timeout.device, timedOut)).toEqual([
+      { correct: false, ttrMs: null, atMs: timeout.device.clock.wallMs() },
+    ]);
+
+    const cough = setup();
+    cough.engine.play();
+    const coughed = await nextTrial(cough.device);
+    await cough.device.clock.advance(500);
+    cough.device.mic.emitOnset();
+    cough.device.recognizer.emit(0, 'banana');
+    await cough.device.clock.advance(2500); // the grace period ends
+    expect(savedOutcomes(cough.device, coughed)).toEqual([
+      { correct: false, ttrMs: null, atMs: cough.device.clock.wallMs() },
+    ]);
+  });
+
+  it('a Correction clears the character said: the button, or saying "right"', async () => {
+    for (const correct of ['button', 'voice'] as const) {
+      const { device, engine } = setup();
+      engine.play();
+      const ch = await nextTrial(device);
+      device.recognizer.emit(0, NATO[otherLetter(ch)]);
+      const missedAt = device.clock.wallMs();
+      if (correct === 'button') engine.iWasRight();
+      else {
+        await device.audio.finish();
+        device.recognizer.emit(1, 'right');
+      }
+      expect(savedOutcomes(device, ch)).toEqual([{ correct: true, ttrMs: null, atMs: missedAt }]);
+    }
+  });
+});
+
 describe('session engine: saved state', () => {
   it('saves one document with schema version 2 after each trial, with no time limit in it', async () => {
     const { device, engine } = setup();
@@ -1465,6 +1546,36 @@ describe('session engine: scheduler', () => {
     expect(Object.keys(counts).sort().join('')).toBe('AEGINPRST');
     for (const ch of 'EATINPSG') expect(counts.R).toBeGreaterThan(counts[ch]);
   });
+
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const NOW = 1_000 * DAY_MS;
+  /** `n` instant correct answers, last heard `agoMs` before NOW. */
+  const instant = (n: number, agoMs = 0) => Array.from({ length: n }, () => ({ correct: true, ttrMs: 400, atMs: NOW - agoMs }));
+  /** The app over saved stats, with BC1.1 to BC1.4 on (R E A T I N P S G L C D) and the wall clock at NOW. */
+  function setupLetters(stats: Record<string, unknown>, seed: number) {
+    const device = createFakeDevice({ seed, saved: { version: 2, stats }, wallClockStartMs: NOW });
+    const { engine } = createCore({ device, settings: { lessons: ['BC1.1', 'BC1.2', 'BC1.3', 'BC1.4'], sessionLengthMs: 3_600_000 } });
+    return { device, engine };
+  }
+
+  it.each([1, 2, 3])('plays untried characters first (seed %i)', async (seed) => {
+    const strong = 'REATIN';
+    const { device, engine } = setupLetters(Object.fromEntries([...strong].map((ch) => [ch, { recent: instant(10) }])), seed);
+    engine.play();
+    const counts = await drill(device, 20, () => 'fast');
+    const total = (chars: string) => [...chars].reduce((n, ch) => n + (counts[ch] ?? 0), 0);
+    expect(total('PSGLCD')).toBeGreaterThan(total(strong) * 2);
+  });
+
+  it.each([1, 2, 3])('plays characters left aside for weeks more often (seed %i)', async (seed) => {
+    const faded = 'REATIN';
+    const stats = Object.fromEntries([...'REATINPSGLCD'].map((ch) => [ch, { recent: instant(10, faded.includes(ch) ? 28 * DAY_MS : 0) }]));
+    const { device, engine } = setupLetters(stats, seed);
+    engine.play();
+    const counts = await drill(device, 8, () => 'fast'); // one trial each restores them, so look early
+    const total = (chars: string) => [...chars].reduce((n, ch) => n + (counts[ch] ?? 0), 0);
+    expect(total(faded)).toBeGreaterThan(total('PSGLCD') * 1.5);
+  });
 });
 
 describe('session engine: character stats', () => {
@@ -1472,10 +1583,10 @@ describe('session engine: character stats', () => {
     const { progress } = setup();
     const stats = progress.characterStats();
     expect(stats.map((s) => s.character).join('')).toBe('ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,/?<AR><SK><BT><BK>');
-    for (const s of stats) expect(s).toMatchObject({ tried: false, accuracy: null, averageResponseMs: null });
+    for (const s of stats) expect(s).toMatchObject({ tried: false, strength: 0, accuracy: null, medianTtrMs: null });
   });
 
-  it('records accuracy and average response time per character, and they survive a new engine', async () => {
+  it('records accuracy and median TTR per character, and they survive a new engine', async () => {
     const { device, engine, progress } = setup({ lessons: ['BC2.7'], sessionLengthMs: 3_600_000 });
     engine.play();
     await trialFor(device, '/');
@@ -1492,10 +1603,95 @@ describe('session engine: character stats', () => {
     await device.clock.advance(ANSWER_LIMIT_MS); // timed out
 
     const slash = (e: { characterStats(): { character: string }[] }) => e.characterStats().find((s) => s.character === '/');
-    expect(slash(progress)).toMatchObject({ tried: true, accuracy: 0.5, averageResponseMs: 800 });
+    expect(slash(progress)).toMatchObject({ tried: true, accuracy: 0.5, medianTtrMs: 800 });
 
     const reloaded = savedProgress(device.storage.doc);
-    expect(slash(reloaded)).toMatchObject({ tried: true, accuracy: 0.5, averageResponseMs: 800 });
+    expect(slash(reloaded)).toMatchObject({ tried: true, accuracy: 0.5, medianTtrMs: 800 });
+  });
+});
+
+describe('progress: strength on the TTR scale', () => {
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const NOW = 1_000 * DAY_MS;
+  /** A saved outcome scored `ago` ms before NOW. */
+  const hit = (ttrMs: number | null, ago = 0) => ({ correct: true, ttrMs, atMs: NOW - ago });
+  const miss = (ago = 0) => ({ correct: false, ttrMs: null, atMs: NOW - ago });
+
+  /** The app over saved outcomes for K, with the wall clock at NOW. */
+  function withK(recent: unknown[]) {
+    const device = createFakeDevice({ saved: { version: 2, stats: { K: { recent } } }, wallClockStartMs: NOW });
+    const { progress } = createCore({ device });
+    const strengthOf = (ch = 'K') => progress.characterStats().find((s) => s.character === ch)!.strength;
+    return { device, progress, strengthOf };
+  }
+
+  it("an untried character's strength is 0", () => {
+    expect(withK([]).strengthOf('Q')).toBe(0);
+  });
+
+  it('is scaled down while there are fewer than 5 trials', () => {
+    expect(withK([hit(400), hit(400), hit(400)]).strengthOf()).toBeCloseTo(0.6);
+  });
+
+  it('all correct with a median TTR at or under 600 ms gives 1', () => {
+    expect(withK([hit(300), hit(600), hit(500), hit(1500), hit(550)]).strengthOf()).toBeCloseTo(1);
+  });
+
+  it('a median TTR at 2 s or more gives 0', () => {
+    expect(withK([hit(2000), hit(2000), hit(2100), hit(500), hit(2000)]).strengthOf()).toBe(0);
+  });
+
+  it('is on a log scale between 600 ms and 2 s', () => {
+    // ln(2000 / 1095) / ln(2000 / 600) ≈ 0.5
+    expect(withK(Array.from({ length: 5 }, () => hit(1095))).strengthOf()).toBeCloseTo(0.5, 2);
+  });
+
+  it('is accuracy × speed over the last 10 trials only', () => {
+    // Old misses beyond the last 10 don't count; 8 of the last 10 correct, all instant.
+    const recent = [miss(), miss(), miss(), miss(), miss(), hit(400), hit(400), hit(400), miss(), hit(400), hit(400), hit(400), miss(), hit(400), hit(400)];
+    expect(withK(recent).strengthOf()).toBeCloseTo(0.8);
+  });
+
+  it('one slow answer among 10 quick ones barely changes it', () => {
+    const quick = Array.from({ length: 10 }, () => hit(450));
+    const before = withK(quick).strengthOf();
+    const after = withK([...quick, hit(1900)]).strengthOf();
+    expect(before).toBeCloseTo(1);
+    expect(after).toBeGreaterThan(0.95);
+  });
+
+  it('correct answers without a TTR count for accuracy only', () => {
+    // No TTR at all: accuracy alone.
+    expect(withK([hit(null), hit(null), hit(null), hit(null), miss()]).strengthOf()).toBeCloseTo(0.8);
+    // Untimed answers don't pull the median TTR either way.
+    expect(withK([hit(null), hit(null), hit(null), hit(500), hit(600)]).strengthOf()).toBeCloseTo(1);
+  });
+
+  it('halves for every 7 days since the character was last heard', async () => {
+    const { device, strengthOf } = withK(Array.from({ length: 5 }, () => hit(400)));
+    expect(strengthOf()).toBeCloseTo(1);
+    await device.clock.advance(7 * DAY_MS);
+    expect(strengthOf()).toBeCloseTo(0.5);
+    await device.clock.advance(7 * DAY_MS);
+    expect(strengthOf()).toBeCloseTo(0.25);
+  });
+
+  it('gives the median TTR of the correct answers that have one', () => {
+    const { progress } = withK([hit(400), hit(900), hit(null), miss(), hit(1200)]);
+    expect(progress.characterStats().find((s) => s.character === 'K')).toMatchObject({ medianTtrMs: 900 });
+    expect(progress.characterStats().find((s) => s.character === 'Q')).toMatchObject({ medianTtrMs: null });
+  });
+
+  it('keeps the last 20 trials per character', async () => {
+    // A miss, then 19 slow hits: one more trial pushes the miss out.
+    const recent = [miss(), ...Array.from({ length: 19 }, () => hit(1900))];
+    const device = createFakeDevice({ saved: { version: 2, stats: { '/': { recent } } }, wallClockStartMs: NOW });
+    const { engine, progress } = createCore({ device, settings: { lessons: ['BC2.7'], sessionLengthMs: 3_600_000 } });
+    engine.play();
+    await trialFor(device, '/');
+    device.recognizer.emit(0, 'slash');
+    engine.stop();
+    expect(progress.characterStats().find((s) => s.character === '/')).toMatchObject({ accuracy: 1 });
   });
 });
 
@@ -1517,6 +1713,29 @@ describe('session engine: summary weakest characters', () => {
     const { weakest } = engine.getView().summary!;
     expect(weakest).toHaveLength(3);
     expect(weakest.slice(0, 2)).toEqual([',', '/']);
+  });
+
+  it('ranks by strength on the TTR scale: a character heard only once is weaker than one missed once in 5', async () => {
+    const NOW = 1_000 * 24 * 60 * 60 * 1000;
+    const hit = { correct: true, ttrMs: 400, atMs: NOW };
+    const stats = {
+      '.': { recent: [hit] },
+      ',': { recent: [hit, hit, hit, hit, { correct: false, ttrMs: null, atMs: NOW }] },
+      '/': { recent: Array(10).fill(hit) },
+      '?': { recent: Array(10).fill(hit) },
+      ...Object.fromEntries([...'597316ZJ'].map((c) => [c, { recent: Array(10).fill(hit) }])),
+    };
+    const device = createFakeDevice({ saved: { version: 2, stats }, wallClockStartMs: NOW });
+    // The lessons with . , / ? in them; their other characters are strong too.
+    const lessons = ['BC2.2', 'BC2.4', 'BC2.6', 'BC2.7'];
+    const { engine } = createCore({ device, settings: { lessons, sessionLengthMs: 3_600_000 } });
+    engine.play();
+    const ch = await nextTrial(device);
+    await device.clock.advance(300);
+    device.mic.emitOnset();
+    device.recognizer.emit(0, ch);
+    engine.stop();
+    expect(engine.getView().summary!.weakest.slice(0, 2)).toEqual(['.', ',']);
   });
 
   it('lists fewer when fewer characters have been tried', async () => {
@@ -2170,10 +2389,10 @@ describe('session engine: mishearing list', () => {
 
   it("a built-in alias shipped in a later update shows up without undoing the learner's removals", () => {
     const device = createFakeDevice();
-    createProgress({ storage: device.storage, builtInAliases: { '5': ['fist', 'ice'] } }).removeAlias('5', 'ice');
+    createProgress({ ...device, builtInAliases: { '5': ['fist', 'ice'] } }).removeAlias('5', 'ice');
 
     const updated = createProgress({
-      storage: createFakeDevice({ saved: device.storage.doc }).storage,
+      ...createFakeDevice({ saved: device.storage.doc }),
       builtInAliases: { '5': ['fist', 'ice', 'fifes'] },
     });
     expect(updated.aliasList()).toEqual([
