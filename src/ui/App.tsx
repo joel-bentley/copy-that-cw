@@ -7,6 +7,8 @@ import type { Progress } from '../core/progress';
 import { SETTING_RANGES, type SavedSettings } from '../core/savedState';
 import type { CharacterReport } from '../core/stats';
 import { displayCharacter, isProsign } from './display';
+import { Confusions } from './Confusions';
+import type { Confusion } from '../core/confusions';
 
 // The "phosphor scope" look: a dark instrument panel with a round CRT screen as the centrepiece.
 
@@ -72,7 +74,7 @@ export function App({ engine, progress }: Core) {
   const [screen, setScreen] = useState<'home' | 'stats' | 'settings'>('home');
 
   if (view.phase === 'idle' && screen === 'stats') {
-    return <StatsScreen stats={progress.characterStats()} onBack={() => setScreen('home')} />;
+    return <StatsScreen stats={progress.characterStats()} confusions={progress.confusions()} onBack={() => setScreen('home')} />;
   }
   if (view.phase === 'idle' && screen === 'settings') {
     return <SettingsScreen progress={progress} onBack={() => setScreen('home')} />;
@@ -227,7 +229,15 @@ function SummaryScreen({ view, summary, engine }: { view: ViewState; summary: Su
 const percentOrDash = (x: number | null) => (x === null ? '—' : `${Math.round(x * 100)}%`);
 
 /** A matrix of characters lit by strength; tapping one shows its details in the panel above. */
-function StatsScreen({ stats, onBack }: { stats: CharacterReport[]; onBack: () => void }) {
+function StatsScreen({
+  stats,
+  confusions,
+  onBack,
+}: {
+  stats: CharacterReport[];
+  confusions: Confusion[];
+  onBack: () => void;
+}) {
   const [selected, setSelected] = useState(() => stats.find((s) => s.tried)?.character ?? stats[0].character);
   const s = stats.find((x) => x.character === selected)!;
   return (
@@ -259,6 +269,7 @@ function StatsScreen({ stats, onBack }: { stats: CharacterReport[]; onBack: () =
         ))}
       </ul>
       <p className="legend">BRIGHTER = STRONGER · TAP A CHARACTER</p>
+      <Confusions confusions={confusions} />
       <button className="btn" onClick={onBack}>
         ◀ BACK
       </button>

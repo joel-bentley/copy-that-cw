@@ -4,7 +4,7 @@ import type { Device, MicError, RecognitionResult, RecognizerError, TimerId, Uns
 import { GROUPS, type AliasList, type Group } from './forms';
 import { matchAnswer, saysRight } from './matcher';
 import { createProgress, type Progress } from './progress';
-import { loadSavedState, updateSavedState } from './savedState';
+import { loadSavedState, updateSavedState, type Outcome } from './savedState';
 import { createScheduler } from './scheduler';
 import { amendLastOutcome, recordOutcome, strength, weakestCharacters } from './stats';
 import { TranscriptTracker } from './transcript';
@@ -259,7 +259,7 @@ export function createSessionEngine({
     schedule(ANSWER_LIMIT_MS, () => void finishTrial(false));
   }
 
-  async function finishTrial(correct: boolean) {
+  async function finishTrial(correct: boolean, said?: string) {
     const s = session;
     const ch = target!;
     target = null;
@@ -275,7 +275,7 @@ export function createSessionEngine({
     }
     // Only an answer timed by voice onset has a TTR: recognition adds its own delay.
     const ttrMs = correct && onsetMs !== null ? onsetMs - toneEndMs : null;
-    const outcome = { correct, ttrMs, atMs: clock.wallMs() };
+    const outcome: Outcome = { correct, ttrMs, ...(said !== undefined && { said }), atMs: clock.wallMs() };
     updateSavedState(device.storage, (state) => ({
       ...state,
       stats: recordOutcome(state.stats, ch, outcome),
@@ -384,8 +384,8 @@ export function createSessionEngine({
     const entry = { heard, character, atMs: clock.wallMs() };
     updateSavedState(device.storage, (state) => ({
       ...state,
-      // The trial's outcome becomes correct; ttrMs stays null (no trusted TTR).
-      stats: amendLastOutcome(state.stats, character, (o) => ({ ...o, correct: true })),
+      // The trial's outcome becomes correct, with no character said; ttrMs stays null (no trusted TTR).
+      stats: amendLastOutcome(state.stats, character, ({ said: _said, ...o }) => ({ ...o, correct: true })),
       iWasRightLog: [...state.iWasRightLog, entry],
     }));
     if (view.phase === 'summary' && view.summary) {
@@ -586,7 +586,7 @@ export function createSessionEngine({
       }
       const match = matchAnswer(fresh, target, aliases);
       if (match.kind !== 'none') {
-        void finishTrial(match.kind === 'correct');
+        void finishTrial(match.kind === 'correct', match.kind === 'other' ? match.character : undefined);
         return;
       }
     }
