@@ -23,7 +23,7 @@ import {
   type SavedState,
   type SessionSummary,
 } from './savedState';
-import { characterReport, type CharacterReport } from './stats';
+import { characterReport, recentMedianTtr, type CharacterReport } from './stats';
 import { confusionReport, type Confusion } from './confusions';
 
 export interface Progress {
@@ -46,6 +46,11 @@ export interface Progress {
    * state, with whether its lesson is on in the saved settings.
    */
   characterStats(): CharacterProgress[];
+  /**
+   * Home's median TTR: over the recent trials (each character's strength window) of the characters
+   * in the lessons that are on in the saved settings. Null with no TTR.
+   */
+  recentMedianTtrMs(): number | null;
   /** Summaries of ended sessions (for the session trend), oldest first; at most the latest 200. */
   sessionSummaries(): SessionSummary[];
   /** Which character was said for which in saved wrong answers: (played → said) pairs, most frequent first. */
@@ -101,6 +106,10 @@ export function createProgress({ storage, clock, builtInAliases = BUILTIN_ALIASE
       const state = load();
       const on = new Set(lessonCharacters(state.settings.lessons));
       return characterReport(state.stats, clock.wallMs()).map((r) => ({ ...r, lessonOn: on.has(r.character) }));
+    },
+    recentMedianTtrMs() {
+      const state = load();
+      return recentMedianTtr(state.stats, lessonCharacters(state.settings.lessons));
     },
     sessionSummaries: () => load().sessions,
     confusions: () => confusionReport(load().stats),

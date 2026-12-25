@@ -2330,6 +2330,50 @@ describe('session engine: session summaries', () => {
   });
 });
 
+describe('progress: Home median TTR', () => {
+  const hit = (ttrMs: number | null) => ({ correct: true, ttrMs, atMs: 1 });
+  const miss = { correct: false, ttrMs: null, atMs: 1 };
+
+  it('is the median TTR over the recent trials of the characters in the lessons that are on', () => {
+    const progress = savedProgress({
+      version: 2,
+      settings: { wpm: 30, toneHz: 700, sessionMinutes: 5, lessons: ['BC1.1'] }, // R E A
+      stats: {
+        R: { recent: [hit(400), miss, hit(null)] },
+        E: { recent: [hit(1000), hit(600)] },
+        // Only the last 10 count (the strength window): the two 50s are older.
+        A: { recent: [hit(50), hit(50), ...Array.from({ length: 10 }, () => hit(1500))] },
+        T: { recent: [hit(100), hit(100), hit(100)] }, // lesson off: not counted
+      },
+    });
+    // R 400 · E 600 1000 · A 1500 ×10 → 13 TTRs; the median is the 7th: 1500.
+    expect(progress.recentMedianTtrMs()).toBe(1500);
+  });
+
+  it('counts only the lessons that are on: turning one on adds its characters', () => {
+    const doc = {
+      version: 2,
+      settings: { wpm: 30, toneHz: 700, sessionMinutes: 5, lessons: ['BC1.1'] },
+      stats: { R: { recent: [hit(400)] }, T: { recent: [hit(800), hit(900)] } },
+    };
+    const device = createFakeDevice({ saved: doc });
+    const progress = createProgress(device);
+    expect(progress.recentMedianTtrMs()).toBe(400);
+    progress.changeSettings({ lessons: ['BC1.1', 'BC1.2'] }); // T I N
+    expect(progress.recentMedianTtrMs()).toBe(800);
+  });
+
+  it('is null with no TTR', () => {
+    expect(savedProgress(null).recentMedianTtrMs()).toBeNull();
+    const progress = savedProgress({
+      version: 2,
+      settings: { wpm: 30, toneHz: 700, sessionMinutes: 5, lessons: ['BC1.1'] },
+      stats: { R: { recent: [miss, hit(null)] }, T: { recent: [hit(500)] } },
+    });
+    expect(progress.recentMedianTtrMs()).toBeNull();
+  });
+});
+
 describe('session engine: reset progress', () => {
   const saved = {
     version: 2,

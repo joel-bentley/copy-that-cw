@@ -13,6 +13,8 @@ import type { Confusion } from '../core/confusions';
 // The "phosphor scope" look: a dark instrument panel with a round CRT screen as the centrepiece.
 
 const seconds = (ms: number) => (ms / 1000).toFixed(1) + ' s';
+/** A TTR in seconds, or a dash when there is none. */
+const secondsOrDash = (ms: number | null) => (ms === null ? '—' : seconds(ms));
 
 const PROBLEM_MESSAGES: Record<Problem, string> = {
   'recognizer-stopped': 'Speech recognition stopped – check connection, then press Play',
@@ -85,6 +87,7 @@ export function App({ engine, progress }: Core) {
       <main className="page home">
         <Readouts
           items={[
+            ['MEDIAN TTR', secondsOrDash(progress.recentMedianTtrMs())],
             ['WPM', String(settings.wpm)],
             ['TONE', String(settings.toneHz)],
           ]}
@@ -202,6 +205,8 @@ function SummaryScreen({ view, summary, engine }: { view: ViewState; summary: Su
   const lines = [
     '> SESSION COMPLETE',
     `> COPIED ........ ${summary.correct}/${summary.total}  (${percent}%)`,
+    `> MEDIAN TTR .... ${secondsOrDash(summary.medianTtrMs)}`,
+    `> INSTANT ....... ${summary.percentInstant === null ? '—' : `${Math.round(summary.percentInstant)}%`}`,
     ...(summary.weakest.length > 0 ? [`> WEAKEST ....... ${summary.weakest.map(displayCharacter).join('  ')}`] : []),
   ];
   return (
@@ -252,7 +257,7 @@ function StatsScreen({
         <Readouts
           items={[
             ['ACCURACY', percentOrDash(s.accuracy)],
-            ['MEDIAN TTR', s.medianTtrMs === null ? '—' : seconds(s.medianTtrMs)],
+            ['MEDIAN TTR', secondsOrDash(s.medianTtrMs)],
             ['STRENGTH', percentOrDash(s.tried ? s.strength : null)],
           ]}
         />

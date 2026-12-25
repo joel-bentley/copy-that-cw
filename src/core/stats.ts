@@ -98,6 +98,14 @@ export function characterReport(stats: StatsTable, nowMs: number): CharacterRepo
   });
 }
 
+/**
+ * The median TTR over the recent trials (each character's strength window, its last 10) of
+ * `characters`, pooled: the correct answers that have a TTR. Null if none.
+ */
+export function recentMedianTtr(stats: StatsTable, characters: readonly string[]): number | null {
+  return median(characters.flatMap((ch) => ttrs((stats[ch]?.recent ?? []).slice(-STRENGTH_WINDOW))));
+}
+
 /** The `n` weakest tried characters among `characters`, weakest first. */
 export function weakestCharacters(stats: StatsTable, characters: readonly string[], n: number, nowMs: number): string[] {
   return characters
