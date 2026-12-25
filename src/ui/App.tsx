@@ -3,11 +3,12 @@ import type { Core } from '../core/app';
 import type { Problem, SessionEngine, Summary, ViewState } from '../core/engine';
 import { LESSONS, type Lesson } from '../core/lessons';
 import { morseCode } from '../core/morse';
-import type { CharacterProgress, Progress } from '../core/progress';
+import type { CharacterProgress, Progress, TrendPoint } from '../core/progress';
 import { SETTING_RANGES, type SavedSettings } from '../core/savedState';
 import type { CharacterReport } from '../core/stats';
 import { displayCharacter, isProsign } from './display';
 import { Confusions } from './Confusions';
+import { SessionTrend } from './SessionTrend';
 import type { Confusion } from '../core/confusions';
 
 // The "phosphor scope" look: a dark instrument panel with a round CRT screen as the centrepiece.
@@ -76,7 +77,14 @@ export function App({ engine, progress }: Core) {
   const [screen, setScreen] = useState<'home' | 'stats' | 'settings'>('home');
 
   if (view.phase === 'idle' && screen === 'stats') {
-    return <StatsScreen stats={progress.characterStats()} confusions={progress.confusions()} onBack={() => setScreen('home')} />;
+    return (
+      <StatsScreen
+        stats={progress.characterStats()}
+        confusions={progress.confusions()}
+        trend={progress.sessionTrend()}
+        onBack={() => setScreen('home')}
+      />
+    );
   }
   if (view.phase === 'idle' && screen === 'settings') {
     return <SettingsScreen progress={progress} onBack={() => setScreen('home')} />;
@@ -240,10 +248,12 @@ const percentOrDash = (x: number | null) => (x === null ? '—' : `${Math.round(
 function StatsScreen({
   stats,
   confusions,
+  trend,
   onBack,
 }: {
   stats: CharacterProgress[];
   confusions: Confusion[];
+  trend: TrendPoint[];
   onBack: () => void;
 }) {
   const [selected, setSelected] = useState(() => stats.find((s) => s.tried)?.character ?? stats[0].character);
@@ -279,6 +289,7 @@ function StatsScreen({
       <p className="legend">BRIGHTER = STRONGER · TAP A CHARACTER</p>
       <TtrChart stats={stats} />
       <Confusions confusions={confusions} />
+      <SessionTrend trend={trend} />
       <button className="btn" onClick={onBack}>
         ◀ BACK
       </button>

@@ -26,6 +26,16 @@ import {
 import { characterReport, recentMedianTtr, type CharacterReport } from './stats';
 import { confusionReport, type Confusion } from './confusions';
 
+/** One session on the Stats trend. */
+export interface TrendPoint {
+  /** When the session started: wall-clock ms. */
+  startMs: number;
+  /** Correct out of scored trials, 0–1. */
+  accuracy: number;
+  /** The session's median TTR; null if it had none (a gap in the TTR line). */
+  medianTtrMs: number | null;
+}
+
 export interface Progress {
   /** The saved settings (what the next session will use). */
   getSettings(): SavedSettings;
@@ -53,6 +63,8 @@ export interface Progress {
   recentMedianTtrMs(): number | null;
   /** Summaries of ended sessions (for the session trend), oldest first; at most the latest 200. */
   sessionSummaries(): SessionSummary[];
+  /** The Stats session trend: one point per saved summary, oldest to newest. */
+  sessionTrend(): TrendPoint[];
   /** Which character was said for which in saved wrong answers: (played → said) pairs, most frequent first. */
   confusions(): Confusion[];
   /** The alias list the matcher uses: built-in words with the learner's changes applied. */
@@ -112,6 +124,8 @@ export function createProgress({ storage, clock, builtInAliases = BUILTIN_ALIASE
       return recentMedianTtr(state.stats, lessonCharacters(state.settings.lessons));
     },
     sessionSummaries: () => load().sessions,
+    sessionTrend: () =>
+      load().sessions.map((s) => ({ startMs: s.startMs, accuracy: s.correct / s.trials, medianTtrMs: s.medianTtrMs })),
     confusions: () => confusionReport(load().stats),
     activeAliases: () => activeAliases(builtInAliases, load().aliases),
     aliasList: () => aliasList(builtInAliases, load().aliases),
