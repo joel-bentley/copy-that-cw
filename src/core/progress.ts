@@ -34,7 +34,7 @@ export interface Progress {
   /** Whether `group` may be turned off in `settings` (never the last enabled one). */
   canTurnOffGroup(settings: SavedSettings, group: Group): boolean;
   /**
-   * Start over: clear character stats, the time limit and the "I was right" log (settings and
+   * Start over: clear character stats and the "I was right" log (settings and
    * alias changes stay). Ignored during a session; the UI asks for confirmation first.
    */
   resetProgress(): void;

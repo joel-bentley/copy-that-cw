@@ -12,6 +12,8 @@ const PRIOR_STRENGTH = 0.4;
 const PRIOR_WEIGHT = 0.5;
 /** A correct answer right at the limit scores this much less than an instant one. */
 const SLOWNESS_PENALTY = 0.6;
+/** The fixed answer limit, which a correct answer's TTR is judged against (until strength moves to the TTR scale). */
+const LIMIT_MS = 2000;
 
 export type StatsTable = Record<string, CharacterStats>;
 
@@ -36,8 +38,8 @@ export function amendLastOutcome(stats: StatsTable, ch: string, change: (o: Outc
 /** How well one trial went, 0 … 1: a miss is 0, a correct answer scores less the closer it came to the limit. */
 function score(o: Outcome): number {
   if (!o.correct) return 0;
-  if (o.responseMs === null || !o.timeLimitMs) return 1 - SLOWNESS_PENALTY / 2;
-  return 1 - SLOWNESS_PENALTY * Math.min(1, Math.max(0, o.responseMs / o.timeLimitMs));
+  if (o.ttrMs === null) return 1 - SLOWNESS_PENALTY / 2;
+  return 1 - SLOWNESS_PENALTY * Math.min(1, Math.max(0, o.ttrMs / LIMIT_MS));
 }
 
 /** 0 (weak) … 1 (strong): recency-weighted trial scores, pulled toward a prior while there are few. */
@@ -62,7 +64,7 @@ export interface CharacterReport {
   strength: number | null;
   /** Share correct over the recent outcomes; null if untried. */
   accuracy: number | null;
-  /** Mean response time of the recent correct answers; null if none. */
+  /** Mean TTR of the recent correct answers that have one; null if none. */
   averageResponseMs: number | null;
 }
 
@@ -71,7 +73,7 @@ export function characterReport(stats: StatsTable): CharacterReport[] {
   return ALL_CHARACTERS.map((character) => {
     const recent = stats[character]?.recent ?? [];
     if (recent.length === 0) return { character, tried: false, strength: null, accuracy: null, averageResponseMs: null };
-    const times = recent.filter((o) => o.correct && o.responseMs !== null).map((o) => o.responseMs as number);
+    const times = recent.filter((o) => o.correct && o.ttrMs !== null).map((o) => o.ttrMs as number);
     return {
       character,
       tried: true,
