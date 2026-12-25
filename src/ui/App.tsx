@@ -9,13 +9,12 @@ import type { CharacterReport } from '../core/stats';
 import { displayCharacter, isProsign } from './display';
 import { Confusions } from './Confusions';
 import { SessionTrend } from './SessionTrend';
+import { percentOrDash, seconds, secondsOrDash } from './format';
+import { TTR_MARKS, TTR_SCALE_MS } from './ttrScale';
 import type { Confusion } from '../core/confusions';
 
 // The "phosphor scope" look: a dark instrument panel with a round CRT screen as the centrepiece.
 
-const seconds = (ms: number) => (ms / 1000).toFixed(1) + ' s';
-/** A TTR in seconds, or a dash when there is none. */
-const secondsOrDash = (ms: number | null) => (ms === null ? '—' : seconds(ms));
 
 const PROBLEM_MESSAGES: Record<Problem, string> = {
   'recognizer-stopped': 'Speech recognition stopped – check connection, then press Play',
@@ -239,8 +238,6 @@ function SummaryScreen({ view, summary, engine }: { view: ViewState; summary: Su
   );
 }
 
-const percentOrDash = (x: number | null) => (x === null ? '—' : `${Math.round(x * 100)}%`);
-
 /**
  * A matrix of characters lit by strength, in table order; characters in lessons that are off are
  * dimmed but can still be tapped. Tapping one shows its details in the panel above.
@@ -297,11 +294,9 @@ function StatsScreen({
   );
 }
 
-/** The chart's scale runs from 0 to this; slower medians are drawn at the end. */
-const TTR_SCALE_MS = 2500;
 const ttrPercent = (ms: number) => `${(Math.min(ms, TTR_SCALE_MS) / TTR_SCALE_MS) * 100}%`;
 
-/** Each character's median TTR as a bar, against lines at 600 ms (instant) and 2 s (the limit). */
+/** Each character's median TTR as a bar, against lines at the instant mark and the answer limit. */
 function TtrChart({ stats }: { stats: CharacterReport[] }) {
   const timed = stats.filter((x) => x.medianTtrMs !== null);
   return (
@@ -312,8 +307,8 @@ function TtrChart({ stats }: { stats: CharacterReport[] }) {
       ) : (
         <div className="ttr-plot">
           <div className="ttr-overlay" aria-hidden="true">
-            <span className="ttr-line" style={{ left: ttrPercent(600) }} />
-            <span className="ttr-line limit" style={{ left: ttrPercent(2000) }} />
+            <span className="ttr-line" style={{ left: ttrPercent(TTR_MARKS.instant.ms) }} />
+            <span className="ttr-line limit" style={{ left: ttrPercent(TTR_MARKS.limit.ms) }} />
           </div>
           <ul>
             {timed.map((x) => (
@@ -321,7 +316,7 @@ function TtrChart({ stats }: { stats: CharacterReport[] }) {
                 <span className="ttr-char">{displayCharacter(x.character)}</span>
                 <span className="ttr-track">
                   <span
-                    className={'ttr-bar' + (x.medianTtrMs! <= 600 ? ' instant' : '')}
+                    className={'ttr-bar' + (x.medianTtrMs! <= TTR_MARKS.instant.ms ? ' instant' : '')}
                     style={{ width: ttrPercent(x.medianTtrMs!) }}
                   />
                 </span>
@@ -329,8 +324,8 @@ function TtrChart({ stats }: { stats: CharacterReport[] }) {
             ))}
           </ul>
           <div className="ttr-axis" aria-hidden="true">
-            <span style={{ left: ttrPercent(600) }}>0.6 s</span>
-            <span style={{ left: ttrPercent(2000) }}>2 s</span>
+            <span style={{ left: ttrPercent(TTR_MARKS.instant.ms) }}>{TTR_MARKS.instant.label}</span>
+            <span style={{ left: ttrPercent(TTR_MARKS.limit.ms) }}>{TTR_MARKS.limit.label}</span>
           </div>
         </div>
       )}
