@@ -1,7 +1,7 @@
-// Per-character stats: recording scored trials and deriving strength, accuracy and response time.
+// Per-character stats: recording scored trials and deriving strength, accuracy and Time to recognize (TTR).
 // Pure: no browser imports. Strength is on the fixed TTR scale (see DESIGN.md, "Time to recognize and strength").
 import { ALL_CHARACTERS } from './forms';
-import type { CharacterStats, Outcome } from './savedState';
+import type { CharacterStats, Outcome, TtrReadouts } from './savedState';
 
 /** How many recent outcomes are kept per character (more than strength uses, so Stats has more to show). */
 const RECENT_KEPT = 20;
@@ -9,10 +9,13 @@ const RECENT_KEPT = 20;
 const STRENGTH_WINDOW = 10;
 /** Below this many trials, strength is scaled down in proportion. */
 const FULL_TRIALS = 5;
-/** A median TTR at or under this is instant: speed score 1. */
-const INSTANT_MS = 600;
-/** A median TTR at or over this (the answer limit) scores 0. */
-const LIMIT_MS = 2000;
+/** The instant mark: a TTR at or under this is instant (speed score 1). */
+export const INSTANT_TTR_MS = 600;
+/**
+ * The 2 s mark, which is both the answer limit (the voice onset must come within this long after the
+ * tone ends) and where TTR earns no speed credit. One mark on purpose: see docs/adr/0003.
+ */
+export const ANSWER_LIMIT_MS = 2000;
 /** Strength halves for every this many ms since the character was last heard. */
 const HALF_LIFE_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -38,9 +41,9 @@ export function amendLastOutcome(stats: StatsTable, ch: string, change: (o: Outc
 
 /** 1 at 600 ms or less, 0 at 2 s or more, on a log scale in between. */
 function speedScore(ttrMs: number): number {
-  if (ttrMs <= INSTANT_MS) return 1;
-  if (ttrMs >= LIMIT_MS) return 0;
-  return Math.log(LIMIT_MS / ttrMs) / Math.log(LIMIT_MS / INSTANT_MS);
+  if (ttrMs <= INSTANT_TTR_MS) return 1;
+  if (ttrMs >= ANSWER_LIMIT_MS) return 0;
+  return Math.log(ANSWER_LIMIT_MS / ttrMs) / Math.log(ANSWER_LIMIT_MS / INSTANT_TTR_MS);
 }
 
 /** The median, or null for an empty list. */
@@ -83,7 +86,7 @@ export interface CharacterReport {
   medianTtrMs: number | null;
 }
 
-/** One entry per character, in table order (letters, numbers, symbols), at wall-clock time `nowMs`. */
+/** One entry per character, in table order (letters, numbers, symbols, prosigns), at wall-clock time `nowMs`. */
 export function characterReport(stats: StatsTable, nowMs: number): CharacterReport[] {
   return ALL_CHARACTERS.map((character) => {
     const recent = stats[character]?.recent ?? [];
@@ -120,10 +123,10 @@ export function weakestCharacters(stats: StatsTable, characters: readonly string
  * Readouts over a list of TTRs (of correct answers): their median, and the percentage (0–100) that
  * are instant (600 ms or less). Both null for an empty list.
  */
-export function ttrReadouts(ttrMs: readonly number[]): { medianTtrMs: number | null; percentInstant: number | null } {
+export function ttrReadouts(ttrMs: readonly number[]): TtrReadouts {
   if (ttrMs.length === 0) return { medianTtrMs: null, percentInstant: null };
   return {
     medianTtrMs: median([...ttrMs]),
-    percentInstant: (100 * ttrMs.filter((t) => t <= INSTANT_MS).length) / ttrMs.length,
+    percentInstant: (100 * ttrMs.filter((t) => t <= INSTANT_TTR_MS).length) / ttrMs.length,
   };
 }

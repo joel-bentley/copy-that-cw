@@ -45,17 +45,21 @@ export interface IWasRightEntry {
   atMs: number;
 }
 
+/** Readouts over a set of correct answers' TTRs. */
+export interface TtrReadouts {
+  /** Median TTR of the correct answers that have one; null if none. */
+  medianTtrMs: number | null;
+  /** Of those answers, the percentage (0–100) at 600 ms or less (instant); null if none. */
+  percentInstant: number | null;
+}
+
 /** One ended session that scored at least one trial, saved for the session trend. */
-export interface SessionSummary {
+export interface SessionSummary extends TtrReadouts {
   /** When the session started (Play from Home): wall-clock ms. */
   startMs: number;
   /** Scored trials. */
   trials: number;
   correct: number;
-  /** Median TTR of the session's correct answers that have one; null if none. */
-  medianTtrMs: number | null;
-  /** Of those answers, the percentage (0–100) at 600 ms or less; null if none. */
-  percentInstant: number | null;
   /** The Carousel lesson ids that were on. */
   lessons: string[];
   wpm: number;
