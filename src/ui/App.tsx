@@ -1,9 +1,9 @@
 import { useState, useSyncExternalStore } from 'react';
 import type { Core } from '../core/app';
 import type { Problem, SessionEngine, Summary, ViewState } from '../core/engine';
-import type { Group } from '../core/forms';
+import { LESSONS, type Lesson } from '../core/lessons';
 import { morseCode } from '../core/morse';
-import type { Progress } from '../core/progress';
+import type { CharacterProgress, Progress } from '../core/progress';
 import { SETTING_RANGES, type SavedSettings } from '../core/savedState';
 import type { CharacterReport } from '../core/stats';
 import { displayCharacter, isProsign } from './display';
@@ -228,13 +228,16 @@ function SummaryScreen({ view, summary, engine }: { view: ViewState; summary: Su
 
 const percentOrDash = (x: number | null) => (x === null ? '—' : `${Math.round(x * 100)}%`);
 
-/** A matrix of characters lit by strength; tapping one shows its details in the panel above. */
+/**
+ * A matrix of characters lit by strength, in table order; characters in lessons that are off are
+ * dimmed but can still be tapped. Tapping one shows its details in the panel above.
+ */
 function StatsScreen({
   stats,
   confusions,
   onBack,
 }: {
-  stats: CharacterReport[];
+  stats: CharacterProgress[];
   confusions: Confusion[];
   onBack: () => void;
 }) {
@@ -258,7 +261,7 @@ function StatsScreen({
         {stats.map((x) => (
           <li key={x.character}>
             <button
-              className={x.tried ? '' : 'untried'}
+              className={[x.tried ? '' : 'untried', x.lessonOn ? '' : 'off'].join(' ').trim() || undefined}
               aria-pressed={x.character === selected}
               style={{ ['--strength' as string]: x.strength }}
               onClick={() => setSelected(x.character)}
@@ -319,19 +322,16 @@ function TtrChart({ stats }: { stats: CharacterReport[] }) {
   );
 }
 
-// Prosigns is a temporary fourth switch, until Carousel lessons replace all four.
-const GROUP_LABELS: Record<Group, string> = {
-  letters: 'LETTERS',
-  numbers: 'NUMBERS',
-  symbols: 'SYMBOLS',
-  prosigns: 'PROSIGNS',
-};
+/** A lesson's toggle label: "BC1.4 · L C D", prosigns with their overbar. */
+const lessonLabel = (l: Lesson) => `${l.id} · ${l.characters.map(displayCharacter).join(' ')}`;
+/** The Carousel's two blocks, BC1 and BC2. */
+const LESSON_BLOCKS = ['BC1', 'BC2'].map((block) => ({ block, lessons: LESSONS.filter((l) => l.id.startsWith(`${block}.`)) }));
 
 function SettingsScreen({ progress, onBack }: { progress: Progress; onBack: () => void }) {
   const [settings, setSettings] = useState<SavedSettings>(() => progress.getSettings());
   const change = (c: Partial<SavedSettings>) => setSettings(progress.changeSettings(c));
-  const toggleGroup = (g: Group, on: boolean) =>
-    change({ groups: on ? [...settings.groups, g] : settings.groups.filter((x) => x !== g) });
+  const toggleLesson = (id: string, on: boolean) =>
+    change({ lessons: on ? [...settings.lessons, id] : settings.lessons.filter((x) => x !== id) });
   const [revision, setRevision] = useState(0);
 
   return (
@@ -361,26 +361,32 @@ function SettingsScreen({ progress, onBack }: { progress: Progress; onBack: () =
           onChange={(sessionMinutes) => change({ sessionMinutes })}
         />
       </section>
-      <fieldset className="groups">
-        <legend className="visually-hidden">Characters</legend>
-        {(Object.keys(GROUP_LABELS) as Group[]).map((g) => {
-          const on = settings.groups.includes(g);
-          const locked = on && !progress.canTurnOffGroup(settings, g);
-          return (
-            <button
-              key={g}
-              role="switch"
-              aria-checked={on}
-              className="group-toggle"
-              disabled={locked}
-              onClick={() => toggleGroup(g, !on)}
-            >
-              <i className={on ? 'lamp on' : 'lamp'} />
-              {GROUP_LABELS[g]}
-            </button>
-          );
-        })}
-      </fieldset>
+      <section className="panel-section lessons">
+        <h2>LICW BEGINNERS' CAROUSEL</h2>
+        {LESSON_BLOCKS.map(({ block, lessons }) => (
+          <fieldset key={block} className="lesson-block">
+            <legend className="visually-hidden">{block}</legend>
+            {lessons.map((l) => {
+              const on = settings.lessons.includes(l.id);
+              const locked = on && !progress.canTurnOffLesson(settings, l.id);
+              return (
+                <button
+                  key={l.id}
+                  role="switch"
+                  aria-checked={on}
+                  className="lesson-toggle"
+                  disabled={locked}
+                  onClick={() => toggleLesson(l.id, !on)}
+                >
+                  <i className={on ? 'lamp on' : 'lamp'} />
+                  {lessonLabel(l)}
+                </button>
+              );
+            })}
+          </fieldset>
+        ))}
+        <p className="note">Changes apply from the next session.</p>
+      </section>
 
       <MishearingList key={revision} progress={progress} />
 
