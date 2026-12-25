@@ -545,7 +545,7 @@ describe('session engine: session controls', () => {
     if (![a, b, c].includes(dropped)) expect(weakest).not.toContain(dropped);
 
     expect(engine.getView()).toMatchObject({ phase: 'summary' });
-    expect(engine.getView().summary).toEqual({ correct: 1, total: 3, weakest });
+    expect(engine.getView().summary).toEqual({ correct: 1, total: 3, medianTtrMs: null, percentInstant: null, weakest });
   });
 
   it('stop while paused shows the summary; the summary returns to Home, and Play starts afresh', async () => {
@@ -1366,6 +1366,7 @@ describe('session engine: saved state', () => {
       settings: { wpm: 25, toneHz: 700, sessionMinutes: 10, lessons: ['BC1.1', 'BC2.2'] },
       stats: { K: { recent: [{ correct: true, ttrMs: 800, atMs: 5 }] } },
       iWasRightLog: [{ heard: 'sticks', character: '6', atMs: 1234 }],
+      sessions: [{ startMs: 1, trials: 4, correct: 3, medianTtrMs: 800, percentInstant: 25, lessons: ['BC1.1'], wpm: 25 }],
       aliases: { added: { '6': ['sicks'] }, removed: { '5': ['ice'] } },
     };
     const device = createFakeDevice({ saved });
@@ -2228,16 +2229,162 @@ describe('session engine: numbers and symbols', () => {
   });
 });
 
+describe('session engine: session summaries', () => {
+  /** Answer the next trial correctly, with a voice onset `ttrMs` after the tone ends. */
+  async function correctAfter(device: FakeDevice, index: number, ttrMs: number): Promise<string> {
+    const ch = await nextTrial(device);
+    await device.clock.advance(ttrMs);
+    device.mic.emitOnset();
+    device.recognizer.emit(index, NATO[ch]);
+    return ch;
+  }
+
+  /** Miss the next trial by letting it time out. */
+  async function timeOut(device: FakeDevice): Promise<string> {
+    const ch = await nextTrial(device);
+    await device.clock.advance(ANSWER_LIMIT_MS);
+    return ch;
+  }
+
+  it('the summary view gives the session\'s median TTR and % instant', async () => {
+    const { device, engine } = setup({ sessionLengthMs: 3_600_000 });
+    engine.play();
+    await correctAfter(device, 0, 400); // instant
+    await correctAfter(device, 1, 1000);
+    await correctAfter(device, 2, 500); // instant
+    await correctAfter(device, 3, 1200);
+    await timeOut(device); // a miss has no TTR
+    engine.stop();
+    expect(engine.getView().summary).toMatchObject({ correct: 4, total: 5, medianTtrMs: 750, percentInstant: 50 });
+  });
+
+  it('median TTR and % instant are null when the session has no TTR', async () => {
+    const device = createFakeDevice({ micFails: true });
+    const { engine } = createCore({ device });
+    engine.play();
+    const ch = await nextTrial(device);
+    device.recognizer.emit(0, NATO[ch]); // correct, timed by recognition
+    engine.stop();
+    expect(engine.getView().summary).toMatchObject({ correct: 1, total: 1, medianTtrMs: null, percentInstant: null });
+  });
+
+  it('a session with no scored trial saves no summary', async () => {
+    const { device, engine, progress } = setup();
+    engine.play();
+    await untilTone(device);
+    engine.stop(); // back to Home: nothing scored
+    expect(engine.getView().phase).toBe('idle');
+    expect(progress.sessionSummaries()).toEqual([]);
+  });
+
+  it('an ended session saves one summary: start time, trials, correct, median TTR, % instant, lessons and WPM', async () => {
+    const device = createFakeDevice({ wallClockStartMs: 1_700_000_000_000 });
+    const { engine, progress } = createCore({ device, settings: { wpm: 25, lessons: ['BC1.1', 'BC1.2'], sessionLengthMs: 3_600_000 } });
+    await device.clock.advance(5000);
+    engine.play();
+    const startMs = 1_700_000_005_000;
+    await correctAfter(device, 0, 400);
+    await correctAfter(device, 1, 1000);
+    await timeOut(device);
+    engine.stop();
+    const saved = [{ startMs, trials: 3, correct: 2, medianTtrMs: 700, percentInstant: 50, lessons: ['BC1.1', 'BC1.2'], wpm: 25 }];
+    expect(progress.sessionSummaries()).toEqual(saved);
+    engine.closeSummary();
+    expect(progress.sessionSummaries()).toEqual(saved); // closing the summary saves nothing more
+  });
+
+  it('a session timed by recognition saves null median TTR and % instant', async () => {
+    const device = createFakeDevice({ micFails: true });
+    const { engine, progress } = createCore({ device });
+    engine.play();
+    const ch = await nextTrial(device);
+    device.recognizer.emit(0, NATO[ch]);
+    engine.stop();
+    expect(progress.sessionSummaries()).toMatchObject([{ trials: 1, correct: 1, medianTtrMs: null, percentInstant: null }]);
+  });
+
+  it('a miss overturned from the summary updates the saved summary', async () => {
+    const { device, engine, progress } = setup();
+    engine.play();
+    await timeOut(device);
+    engine.stop();
+    expect(progress.sessionSummaries()).toMatchObject([{ trials: 1, correct: 0 }]);
+    engine.iWasRight();
+    expect(progress.sessionSummaries()).toMatchObject([{ trials: 1, correct: 1 }]);
+  });
+
+  it('each session adds one summary, oldest first, and only the latest 200 are kept', async () => {
+    const old = Array.from({ length: 200 }, (_, i) => ({
+      startMs: i, trials: 10, correct: 5, medianTtrMs: 900, percentInstant: 20, lessons: ['BC1.1'], wpm: 30,
+    }));
+    const device = createFakeDevice({ saved: { version: 2, sessions: old }, wallClockStartMs: 1_000_000 });
+    const { engine, progress } = createCore({ device });
+    expect(progress.sessionSummaries()).toEqual(old);
+    engine.play();
+    await timeOut(device);
+    engine.stop();
+    const summaries = progress.sessionSummaries();
+    expect(summaries).toHaveLength(200);
+    expect(summaries[0]).toEqual(old[1]);
+    expect(summaries[199]).toMatchObject({ startMs: 1_000_000, trials: 1, correct: 0 });
+  });
+});
+
+describe('progress: Home median TTR', () => {
+  const hit = (ttrMs: number | null) => ({ correct: true, ttrMs, atMs: 1 });
+  const miss = { correct: false, ttrMs: null, atMs: 1 };
+
+  it('is the median TTR over the recent trials of the characters in the lessons that are on', () => {
+    const progress = savedProgress({
+      version: 2,
+      settings: { wpm: 30, toneHz: 700, sessionMinutes: 5, lessons: ['BC1.1'] }, // R E A
+      stats: {
+        R: { recent: [hit(400), miss, hit(null)] },
+        E: { recent: [hit(1000), hit(600)] },
+        // Only the last 10 count (the strength window): the two 50s are older.
+        A: { recent: [hit(50), hit(50), ...Array.from({ length: 10 }, () => hit(1500))] },
+        T: { recent: [hit(100), hit(100), hit(100)] }, // lesson off: not counted
+      },
+    });
+    // R 400 · E 600 1000 · A 1500 ×10 → 13 TTRs; the median is the 7th: 1500.
+    expect(progress.recentMedianTtrMs()).toBe(1500);
+  });
+
+  it('counts only the lessons that are on: turning one on adds its characters', () => {
+    const doc = {
+      version: 2,
+      settings: { wpm: 30, toneHz: 700, sessionMinutes: 5, lessons: ['BC1.1'] },
+      stats: { R: { recent: [hit(400)] }, T: { recent: [hit(800), hit(900)] } },
+    };
+    const device = createFakeDevice({ saved: doc });
+    const progress = createProgress(device);
+    expect(progress.recentMedianTtrMs()).toBe(400);
+    progress.changeSettings({ lessons: ['BC1.1', 'BC1.2'] }); // T I N
+    expect(progress.recentMedianTtrMs()).toBe(800);
+  });
+
+  it('is null with no TTR', () => {
+    expect(savedProgress(null).recentMedianTtrMs()).toBeNull();
+    const progress = savedProgress({
+      version: 2,
+      settings: { wpm: 30, toneHz: 700, sessionMinutes: 5, lessons: ['BC1.1'] },
+      stats: { R: { recent: [miss, hit(null)] }, T: { recent: [hit(500)] } },
+    });
+    expect(progress.recentMedianTtrMs()).toBeNull();
+  });
+});
+
 describe('session engine: reset progress', () => {
   const saved = {
     version: 2,
     settings: { wpm: 25, toneHz: 700, sessionMinutes: 10, lessons: ['BC1.1', 'BC2.2'] },
     stats: { K: { recent: [{ correct: true, ttrMs: 800, atMs: 1 }] } },
     iWasRightLog: [{ heard: 'sticks', character: '6', atMs: 1234 }],
+    sessions: [{ startMs: 1, trials: 4, correct: 3, medianTtrMs: 800, percentInstant: 25, lessons: ['BC1.1'], wpm: 25 }],
     aliases: { added: { '6': ['sicks'] }, removed: { '5': ['ice'] } },
   };
 
-  it('clears stats and the "I was right" log, and keeps settings and alias changes', () => {
+  it('clears stats, session summaries and the "I was right" log, and keeps settings and alias changes', () => {
     const device = createFakeDevice({ saved });
     const { progress } = createCore({ device });
     progress.resetProgress();
@@ -2246,9 +2393,11 @@ describe('session engine: reset progress', () => {
       settings: saved.settings,
       stats: {},
       iWasRightLog: [],
+      sessions: [],
       aliases: saved.aliases,
     });
     expect(progress.characterStats().every((s) => !s.tried)).toBe(true);
+    expect(progress.sessionSummaries()).toEqual([]);
   });
 
   it('does nothing during a session', async () => {
@@ -2257,7 +2406,7 @@ describe('session engine: reset progress', () => {
     engine.play();
     await untilTone(device);
     progress.resetProgress();
-    expect(device.storage.doc).toMatchObject({ stats: saved.stats, iWasRightLog: saved.iWasRightLog });
+    expect(device.storage.doc).toMatchObject({ stats: saved.stats, iWasRightLog: saved.iWasRightLog, sessions: saved.sessions });
   });
 });
 
