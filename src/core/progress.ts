@@ -22,6 +22,7 @@ import {
   type SavedState,
 } from './savedState';
 import { characterReport, type CharacterReport } from './stats';
+import { confusionReport, type Confusion } from './confusions';
 
 export interface Progress {
   /** The saved settings (what the next session will use). */
@@ -40,6 +41,8 @@ export interface Progress {
   resetProgress(): void;
   /** Every character's stats, in table order, from the saved state (enabled or not). */
   characterStats(): CharacterReport[];
+  /** Which character was said for which in saved wrong answers: (played → said) pairs, most frequent first. */
+  confusions(): Confusion[];
   /** The alias list the matcher uses: built-in words with the learner's changes applied. */
   activeAliases(): AliasList;
   /** The accepted mishearings, grouped by character in table order. */
@@ -81,6 +84,7 @@ export function createProgress({ storage, builtInAliases = BUILTIN_ALIASES, rese
       if (resetAllowed()) update(resetProgress);
     },
     characterStats: () => characterReport(load().stats),
+    confusions: () => confusionReport(load().stats),
     activeAliases: () => activeAliases(builtInAliases, load().aliases),
     aliasList: () => aliasList(builtInAliases, load().aliases),
     aliasSuggestions() {

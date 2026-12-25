@@ -1279,6 +1279,38 @@ describe('session engine: confusions', () => {
     ]);
   });
 
+  it('the progress service reports (played → said) pairs with counts, most frequent first', () => {
+    const miss = (said?: string) => ({ correct: false, ttrMs: null, ...(said && { said }), atMs: 1 });
+    const hit = { correct: true, ttrMs: 400, atMs: 1 };
+    const progress = savedProgress({
+      version: 2,
+      stats: {
+        V: { recent: [miss('Z'), hit, miss('Z'), miss('B'), miss('Z'), miss()] },
+        L: { recent: [miss('H'), miss('H'), hit] },
+        E: { recent: [hit, miss()] },
+      },
+    });
+    expect(progress.confusions()).toEqual([
+      { played: 'V', said: 'Z', count: 3 },
+      { played: 'L', said: 'H', count: 2 },
+      { played: 'V', said: 'B', count: 1 },
+    ]);
+  });
+
+  it('the Confusions report is empty with no wrong answers, and counts wrong answers from drills', async () => {
+    const { device, engine, progress } = setup();
+    expect(progress.confusions()).toEqual([]);
+    engine.play();
+    await nextTrial(device);
+    await device.clock.advance(ANSWER_LIMIT_MS); // a timeout: no confusion
+    expect(progress.confusions()).toEqual([]);
+    await device.audio.finish();
+    await device.clock.advance(1000);
+    const next = await nextTrial(device);
+    device.recognizer.emit(0, NATO[otherLetter(next)]);
+    expect(progress.confusions()).toEqual([{ played: next, said: otherLetter(next), count: 1 }]);
+  });
+
   it('a timeout, and an onset with no word naming a character, save no character said', async () => {
     const timeout = setup();
     timeout.engine.play();
