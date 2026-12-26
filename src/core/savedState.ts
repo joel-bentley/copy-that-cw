@@ -4,25 +4,34 @@
 // Reading is forgiving: a missing or unreadable document, or a bad section within it, falls back to
 // that part's defaults, so a corrupted save can never stop the app from starting.
 import type { Storage } from './device';
-import { GROUPS, type AliasList, type Group } from './forms';
-import { clampTimeLimit, INITIAL_TIME_LIMIT_MS } from './timeLimit';
+import type { AliasList } from './forms';
+import { DEFAULT_LESSONS, knownLessons } from './lessons';
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export interface SavedSettings {
   wpm: number;
   toneHz: number;
   sessionMinutes: number;
-  groups: Group[];
+  /** Carousel lesson ids that are on, in course order. At least one. */
+  lessons: string[];
 }
 
 /** One scored trial for a character. */
 export interface Outcome {
   correct: boolean;
-  /** Correct answers: ms from tone end to answer. Null for a miss. */
-  responseMs: number | null;
-  /** The time limit the trial was played under, so strength can judge a correct answer's speed. */
-  timeLimitMs?: number;
+  /**
+   * Time to recognize: ms from tone end to voice onset, for a correct answer timed by onset.
+   * Null for a miss, and for a correct answer timed by recognition (no mic level meter).
+   */
+  ttrMs: number | null;
+  /**
+   * A wrong answer that named a character: the character said. Absent for a timeout, a correct
+   * answer, or a miss overturned by a Correction.
+   */
+  said?: string;
+  /** When the trial was scored: wall-clock ms. */
+  atMs: number;
 }
 
 export interface CharacterStats {
@@ -36,13 +45,42 @@ export interface IWasRightEntry {
   atMs: number;
 }
 
+/** Readouts over a set of correct answers' TTRs. */
+export interface TtrReadouts {
+  /** Median TTR of the correct answers that have one; null if none. */
+  medianTtrMs: number | null;
+  /** Of those answers, the percentage (0–100) at 600 ms or less (instant); null if none. */
+  percentInstant: number | null;
+}
+
+/** One ended session that scored at least one trial, saved for the session trend. */
+export interface SessionSummary extends TtrReadouts {
+  /** When the session started (Play from Home): wall-clock ms. */
+  startMs: number;
+  /** Scored trials. */
+  trials: number;
+  correct: number;
+  /** The Carousel lesson ids that were on. */
+  lessons: string[];
+  wpm: number;
+}
+
+/** How many session summaries are kept: the most recent. */
+export const SESSIONS_KEPT = 200;
+
+/** Add a session summary, keeping only the most recent SESSIONS_KEPT. */
+export function addSessionSummary(sessions: readonly SessionSummary[], summary: SessionSummary): SessionSummary[] {
+  return [...sessions, summary].slice(-SESSIONS_KEPT);
+}
+
 export interface SavedState {
   version: typeof SCHEMA_VERSION;
   settings: SavedSettings;
-  timeLimitMs: number;
-  /** Keyed by character. Characters in disabled groups keep their entries. */
+  /** Keyed by character. Characters in lessons that are off keep their entries. */
   stats: Record<string, CharacterStats>;
   iWasRightLog: IWasRightEntry[];
+  /** Summaries of ended sessions, oldest first; at most SESSIONS_KEPT. */
+  sessions: SessionSummary[];
   /** Changes to the built-in alias list, which stays in code: words added, and built-in words removed. */
   aliases: { added: AliasList; removed: AliasList };
 }
@@ -56,7 +94,8 @@ export const SETTING_RANGES = {
 
 /**
  * Apply a change from the Settings screen: numbers are rounded and kept in range, and a change
- * that would turn every group off is ignored (a session always has characters).
+ * that would turn every lesson off is ignored (a session always has characters). Unknown lesson
+ * ids are dropped.
  */
 export function changeSettings(settings: SavedSettings, change: Partial<SavedSettings>): SavedSettings {
   const next = { ...settings };
@@ -64,30 +103,30 @@ export function changeSettings(settings: SavedSettings, change: Partial<SavedSet
     const v = change[key];
     if (isNumber(v)) next[key] = Math.min(SETTING_RANGES[key].max, Math.max(SETTING_RANGES[key].min, Math.round(v)));
   }
-  if (change.groups) {
-    const groups = (Object.keys(GROUPS) as Group[]).filter((g) => change.groups!.includes(g));
-    if (groups.length > 0) next.groups = groups;
+  if (Array.isArray(change.lessons)) {
+    const lessons = knownLessons(change.lessons);
+    if (lessons.length > 0) next.lessons = lessons;
   }
   return next;
 }
 
-/** Whether `group` may be turned off: never the last enabled one (a session always has characters). */
-export function canTurnOffGroup(settings: SavedSettings, group: Group): boolean {
-  return settings.groups.some((g) => g !== group);
+/** Whether `lesson` may be turned off: never the last one on (a session always has characters). */
+export function canTurnOffLesson(settings: SavedSettings, lesson: string): boolean {
+  return settings.lessons.some((l) => l !== lesson);
 }
 
 export function defaultSavedState(): SavedState {
   return {
     version: SCHEMA_VERSION,
-    settings: { wpm: 30, toneHz: 700, sessionMinutes: 5, groups: ['letters'] },
-    timeLimitMs: INITIAL_TIME_LIMIT_MS,
+    settings: { wpm: 30, toneHz: 700, sessionMinutes: 5, lessons: [...DEFAULT_LESSONS] },
     stats: {},
     iWasRightLog: [],
+    sessions: [],
     aliases: { added: {}, removed: {} },
   };
 }
 
-/** Reset progress: stats, the time limit and the "I was right" log go; settings and alias changes stay. */
+/** Reset progress: stats, session summaries and the "I was right" log go; settings and alias changes stay. */
 export function resetProgress(state: SavedState): SavedState {
   return { ...defaultSavedState(), settings: state.settings, aliases: state.aliases };
 }
@@ -115,15 +154,15 @@ export function updateSavedState(storage: Storage, change: (state: SavedState) =
 }
 
 export function parseSavedState(raw: unknown): SavedState {
-  const doc = migrate(raw);
+  const doc = currentDocument(raw);
   const d = defaultSavedState();
   if (!doc) return d;
   return {
     version: SCHEMA_VERSION,
     settings: parseSettings(doc.settings, d.settings),
-    timeLimitMs: isNumber(doc.timeLimitMs) ? clampTimeLimit(doc.timeLimitMs) : d.timeLimitMs,
     stats: parseStats(doc.stats),
     iWasRightLog: Array.isArray(doc.iWasRightLog) ? doc.iWasRightLog.filter(isLogEntry) : d.iWasRightLog,
+    sessions: Array.isArray(doc.sessions) ? doc.sessions.filter(isSessionSummary).slice(-SESSIONS_KEPT) : d.sessions,
     aliases: isObject(doc.aliases)
       ? { added: parseAliasList(doc.aliases.added), removed: parseAliasList(doc.aliases.removed) }
       : d.aliases,
@@ -131,11 +170,11 @@ export function parseSavedState(raw: unknown): SavedState {
 }
 
 /**
- * Bring an older document up to the current schema. Add a case per version bump
- * (e.g. `if (doc.version === 1) doc = { ...doc, version: 2, newField: … }`).
- * Returns null for anything that isn't a document we understand, including a newer version.
+ * The document if it is the current version, else null. Older versions are not converted: a
+ * document from version 1 (the adaptive time limit) is ignored and the app starts from the defaults.
+ * Later versions may add sections without bumping the version, or add a conversion here.
  */
-function migrate(raw: unknown): Record<string, unknown> | null {
+function currentDocument(raw: unknown): Record<string, unknown> | null {
   if (!isObject(raw)) return null;
   if (raw.version === SCHEMA_VERSION) return raw;
   return null;
@@ -145,14 +184,12 @@ function parseSettings(raw: unknown, d: SavedSettings): SavedSettings {
   if (!isObject(raw)) return d;
   const inRange = (v: unknown, min: number, max: number, fallback: number) =>
     isNumber(v) && v >= min && v <= max ? v : fallback;
-  const groups = Array.isArray(raw.groups)
-    ? (Object.keys(GROUPS) as Group[]).filter((g) => (raw.groups as unknown[]).includes(g))
-    : [];
+  const lessons = Array.isArray(raw.lessons) ? knownLessons(raw.lessons) : [];
   return {
     wpm: inRange(raw.wpm, SETTING_RANGES.wpm.min, SETTING_RANGES.wpm.max, d.wpm),
     toneHz: inRange(raw.toneHz, SETTING_RANGES.toneHz.min, SETTING_RANGES.toneHz.max, d.toneHz),
     sessionMinutes: inRange(raw.sessionMinutes, SETTING_RANGES.sessionMinutes.min, SETTING_RANGES.sessionMinutes.max, d.sessionMinutes),
-    groups: groups.length > 0 ? groups : d.groups,
+    lessons: lessons.length > 0 ? lessons : d.lessons,
   };
 }
 
@@ -179,7 +216,22 @@ const isNumber = (v: unknown): v is number => typeof v === 'number' && Number.is
 const isOutcome = (v: unknown): v is Outcome =>
   isObject(v) &&
   typeof v.correct === 'boolean' &&
-  (v.responseMs === null || isNumber(v.responseMs)) &&
-  (v.timeLimitMs === undefined || isNumber(v.timeLimitMs));
+  (v.ttrMs === null || isNumber(v.ttrMs)) &&
+  (v.said === undefined || typeof v.said === 'string') &&
+  isNumber(v.atMs);
 const isLogEntry = (v: unknown): v is IWasRightEntry =>
   isObject(v) && typeof v.heard === 'string' && typeof v.character === 'string' && isNumber(v.atMs);
+const isNumberOrNull = (v: unknown) => v === null || isNumber(v);
+const isSessionSummary = (v: unknown): v is SessionSummary =>
+  isObject(v) &&
+  isNumber(v.startMs) &&
+  isNumber(v.trials) &&
+  isNumber(v.correct) &&
+  v.trials >= 1 &&
+  v.correct >= 0 &&
+  v.correct <= v.trials &&
+  isNumberOrNull(v.medianTtrMs) &&
+  isNumberOrNull(v.percentInstant) &&
+  Array.isArray(v.lessons) &&
+  v.lessons.every((l) => typeof l === 'string') &&
+  isNumber(v.wpm);

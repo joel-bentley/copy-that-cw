@@ -13,8 +13,8 @@ A personal app for learning **Instant Character Recognition (ICR)** of Morse cod
 - **iOS audio:** set `navigator.audioSession.type = 'play-and-record'`, so tones play with the silent switch on and share the audio route with the microphone.
 - **All sound goes through Web Audio**, the spoken answers included. On iOS, Web Audio stays quieter for about 2.3 s after speech synthesis speaks, so the app doesn't use speech synthesis (see `docs/adr/0001-recorded-spoken-answers.md`).
 - **iOS microphone prompt:** iOS asks for the microphone once per app launch, the first time Play is pressed, and doesn't ask again until the app is restarted. The app opens the mic first and starts the recognizer only once the mic is granted, so the recognizer reuses that permission and there is a single prompt. (Starting both at once, as v1 did, gave two prompts.) In the v1.1 test page on the iPhone (issue 01), "mic, then recognizer" gave one prompt. A separate count for the installed Home Screen app wasn't recorded; the once-per-launch prompt is expected there too. In a Safari tab, aA → Website Settings → Microphone → Allow should stop the prompt; this is untested. The app can't remove the prompt itself.
-- No accounts and no backend. Everything is stored in `localStorage` with a version number: settings, character strengths, the current time limit, and the "I was right" log.
-- The core logic is plain TypeScript with Vitest unit tests, kept separate from React and browser APIs: Morse timing, the scheduler, the adaptive time limit, and answer matching.
+- No accounts and no backend. Everything is stored in `localStorage` with a version number: settings, each character's recent trials, session summaries, the "I was right" log and alias changes. The version that brought in Carousel lessons clears anything saved by an earlier version, rather than converting it.
+- The core logic is plain TypeScript with Vitest unit tests, kept separate from React and browser APIs: Morse timing, the scheduler, strength and Time to recognize (TTR), and answer matching.
 
 ## Step 0 — speech test page (go/no-go): **PASSED on iPhone, 2026-12-16**
 The page is at `spike/speech-test/` and live at `/speech-test/`. The results are on iPhone Safari with AirPods, in a quiet room, 81 trials:
@@ -36,15 +36,33 @@ Before building the app, a single-page test runs on the tablet. It plays a chara
 - NATO fails too: switch to Expo for Android only, using `expo-speech-recognition` and `react-native-audio-api`. The core TypeScript logic carries over.
 
 ## Characters
-A–Z, 0–9, `.` `,` `/` `?` (41 in total), in three groups that can be switched on and off: Letters, Numbers, Symbols.
+A–Z, 0–9, `.` `,` `/` `?` and the prosigns ‹AR› ‹SK› ‹BT› ‹BK› (44 in total): every character of the Long Island CW Club (LICW) Beginners' Carousel.
+
+They are chosen by **Carousel lesson**. Each lesson can be turned on or off on its own, and at least one must stay on. A new install starts with only BC1.1 on.
+
+| Lesson | Characters | Lesson | Characters |
+|---|---|---|---|
+| BC1.1 | R E A | BC2.1 | K M Y |
+| BC1.2 | T I N | BC2.2 | 5 9 , |
+| BC1.3 | P S G | BC2.3 | Q X V |
+| BC1.4 | L C D | BC2.4 | 7 3 ? |
+| BC1.5 | H O F | BC2.5 | ‹AR› ‹SK› ‹BT› |
+| BC1.6 | U W B | BC2.6 | 1 6 . |
+| | | BC2.7 | Z J / |
+| | | BC2.8 | 2 8 ‹BK› |
+| | | BC2.9 | 4 0 |
+
+The choice is by lesson, not "everything up to lesson X", because the Carousel can be joined at any lesson. Lessons are on/off switches, so the app is not tied to taking them in order. LICW is the only course offered for now. Everything else (characters, stats, saved data) is organised by character, so another course could be added beside it later.
+
+A prosign is shown as its letters with a bar over them (A̅R̅).
 
 ## Drill loop
 1. The scheduler picks a character, and it is played as a live sine tone using the Web Audio API (oscillator with a fade of about 5 ms at each end). The only audio files are the spoken answers (step 6).
-2. The response timer starts when the character **finishes** playing.
-3. **Response time = voice onset.** A mic level meter marks when the user starts speaking:
+2. The answer timer starts when the character **finishes** playing.
+3. **Time to recognize (TTR) = voice onset.** A mic level meter marks when the user starts speaking:
    - The threshold is about 4× the calibrated noise floor, with an absolute minimum.
    - The first ~120 ms after the tone are ignored, because of echo from the tone.
-   - The onset must fall within the time limit.
+   - The onset must fall within the time limit (a fixed 2 s).
    - The recognizer then has a grace period of about 2.5 s to report *what* was said. The onset only counts if a matching word follows, so a cough doesn't count as an answer.
 4. Recognition runs continuously for the whole session. Anything heard while the app is making sound (tones, the chime or the spoken answer) is ignored, with one exception: "right" during a miss's overturn window, the spoken answer included (step 7). Only words that are **new since the tone ended** count:
    - If a result grows (e.g. "Kilo" → "Kilo Delta"), only the added words count.
@@ -56,7 +74,7 @@ A–Z, 0–9, `.` `,` `/` `?` (41 in total), in three groups that can be switche
    - One clip per character, made with Piper TTS and its `en_US-amy-medium` voice (see ADR 0002) by `scripts/spoken-answers.ts` (`npm run spoken-answers`). The clips are committed in `src/browser/spoken-answers/`, so the build doesn't need Piper.
    - Each clip is trimmed of silence and evened out to about -15.5 LUFS, about as loud as the tone. Mono, 22.05 kHz, 48 kbps MP3.
    - Where Piper says a word wrong, the script gives Piper a different spelling, or the phonemes to say. The spoken answer itself doesn't change.
-7. After a miss comes its **overturn window**, from the miss until the next character starts. During it, an **"I was right"** button shows, and **saying "right"** does the same (anywhere in what is said: "right", "I was right", "that's right"). Repeating the character, or any other word, doesn't. Either way, the result changes to correct and the time-limit change is reversed. The correction is logged on the device without telling the user. What the recognizer heard is never shown during a drill.
+7. After a miss comes its **overturn window**, from the miss until the next character starts. During it, an **"I was right"** button shows, and **saying "right"** does the same (anywhere in what is said: "right", "I was right", "that's right"). Repeating the character, or any other word, doesn't. Either way, the result changes to correct. The correction is logged on the device without telling the user. What the recognizer heard is never shown during a drill.
    - "Right" counts from the miss onward, including while the spoken answer plays. It is also passed to the recognizer as a hint, where `phrases` is supported.
    - If the mic hears the user start speaking during the window, the next character waits for the recognizer, up to the grace period (about 2.5 s) from that onset. Otherwise the pace is unchanged. Without a mic level meter, "right" counts only if it is recognized before the next character.
    - A spoken "right" plays the correct chime (after the spoken answer, if that is still playing), then the usual pause before the next character.
@@ -69,7 +87,10 @@ A–Z, 0–9, `.` `,` `/` `?` (41 in total), in three groups that can be switche
 - **Letters:** the letter name or the NATO word (Alfa/Alpha … Zulu).
 - **Numbers:** the ordinary word or the NATO pronunciation: wun, too, tree, fower, fife, six, seven, ait, niner, zero.
 - **Punctuation:** period / stop / full stop · comma · slash / stroke · question / question mark / query.
-- The spoken answer uses NATO words for letters, plain names for numbers ("Nine", not "Niner"), and "period", "comma", "slash", "question mark" for punctuation. The NATO number words are still accepted as answers.
+- **Prosigns, by name only:** ‹AR› end of message / end of text · ‹SK› end of contact / end of call · ‹BT› new paragraph / equals / equals sign · ‹BK› break.
+  - The letter pairs ("A R", "Alfa Romeo") are not accepted. The first letter would end the trial as a miss before the second was heard.
+  - "End of transmission" is not accepted, because people use it for both ‹AR› and ‹SK›.
+- The spoken answer uses NATO words for letters, plain names for numbers ("Nine", not "Niner"), "period", "comma", "slash", "question mark" for punctuation, and "End of message", "End of contact", "New paragraph", "Break" for the prosigns. The NATO number words are still accepted as answers.
 - The recognizer also returns symbols and digits directly ("?", "/", "9"). Those are accepted.
 - **Mishearing aliases:** common misrecognitions are accepted for a character, but only if they are not another character's answer.
   - The built-in list, from the Step 0 tests: sticks → 6 · fist / feist / ice → 5 · flash / lash → / · stephen / steuben → 7 · tengo → T · diner → 9 · deal → D · or → 4.
@@ -78,24 +99,31 @@ A–Z, 0–9, `.` `,` `/` `?` (41 in total), in three groups that can be switche
   - Heard words appear only in Settings, never on the drill screen.
   - Confusions between two characters, such as V heard as "Z", stay misses.
 
-## Adaptive time limit
-- One limit shared by all characters, **shown on screen**, and saved between sessions.
-- It is measured from the end of the tone to **voice onset**, not to recognition.
-- Starts at 3.0 s and stays between 0.5 s and 6.0 s.
-- Each correct answer shortens it by about 3%, and each miss lengthens it by about 15%. This holds the success rate at about 85%.
+## Time limit
+- A fixed **2 s** from the end of the tone to **voice onset**, the same for every character. It has no setting and is not shown as a number. The sweep round the CRT shows it.
+- Silence past it, or an onset after it, is a miss. 2 s is also where TTR stops earning speed credit, so a miss means "didn't know it, or too slow to count". See `docs/adr/0003-fixed-answer-limit.md`. This replaced v1's adaptive limit, which counted slowness twice.
+
+## Time to recognize and strength
+- **TTR** is recorded for every correct answer that was timed by voice onset. Answers timed by recognition, when the mic level meter is unavailable, count for accuracy but have no TTR. The recognizer adds about 0.8 s, so counting them would make the user look slower than they are.
+- **Speed score** from a median TTR: 1 at 600 ms or less (instant), 0 at 2 s or more, and on a log scale in between: `ln(2000 / ttr) / ln(2000 / 600)`.
+- **Strength** of a character, 0 … 1, from its **last 10 trials**:
+  - accuracy over those trials × the speed score of the median TTR of the correct ones among them. If none of them has a TTR, accuracy alone.
+  - × (trials ÷ 5) while it has fewer than 5 trials, so new characters are drilled heavily first. An untried character's strength is 0.
+  - halved for every 7 days since the character was last heard, so characters left aside come back.
+- One strength is used everywhere: the scheduler, Stats, and the summary's weakest characters.
 
 ## Scheduler
-- All characters in the enabled groups are in play from the start (no Koch-style unlocking).
-- Each character has a strength score based on recent accuracy and response time relative to the time limit. A correct answer that only just beat the limit counts for less than a quick one.
+- All characters in the lessons that are on are in play from the start. The app never adds characters by itself (no Koch-style unlocking).
+- Picks are weighted by each character's strength (see above).
 - The next character is picked at random, weighted toward weaker characters, and every character keeps some minimum chance.
 - A missed character comes back within 3–5 characters. The same character never plays twice in a row.
-- Strengths are saved between sessions. Turning a group off hides its characters but keeps their stats.
+- Trials are saved between sessions. Turning a lesson off takes its characters out of play but keeps their stats.
 
 ## Session controls
 - **Play** starts or resumes a session, **Pause** pauses it, and **Stop** ends it early.
 - Pausing drops the current character without scoring it, stops the session clock, and turns the microphone off.
 - If the app goes to the background or the screen turns off, it **pauses automatically**.
-- **Starting…:** on every Play and every resume, the app first opens the microphone (this is when iOS may ask for permission). Once it's granted, it starts the recognizer. The screen shows "Starting…" until the recognizer reports that it has started and the mic has calibrated its noise floor (about 0.6 s), and the spoken answers have loaded. If the mic is unavailable for some other reason than a refusal, the session goes ahead with answers timed by recognition, and "Starting…" waits only for the recognizer. A refused mic stops with a message: back to Home if nothing has been scored yet, otherwise paused, keeping the score.
+- **Starting…:** on every Play and every resume, the app first opens the microphone (this is when iOS may ask for permission). Once it's granted, it starts the recognizer. The screen shows "Starting…" until the recognizer reports that it has started and the mic has calibrated its noise floor (about 0.6 s), and the spoken answers have loaded. If the mic is unavailable for some other reason than a refusal, the session goes ahead with answers timed by recognition (no TTR, see above), and "Starting…" waits only for the recognizer. A refused mic stops with a message: back to Home if nothing has been scored yet, otherwise paused, keeping the score.
 - The **spoken answers** are fetched and decoded on the first Play, during "Starting…". Once decoded they stay decoded until the app is closed, so a resume doesn't wait for them again. If they can't be loaded, the session doesn't start: back to Home with a message such as "Couldn't load the spoken answers – check your connection, then press Play". A session never runs without them. The service worker caches them, so this should only happen on a first visit with no connection.
 - Then comes the **Ready pause**: "Ready…" for about 1 s, before the first character and again after resuming. The session clock starts with the Ready pause, not during "Starting…". So no character plays before the app can hear the answer.
 - Pause, and going to the background, work during "Starting…" just as during "Ready…": the session pauses with nothing scored and the devices are shut down.
@@ -106,20 +134,25 @@ A–Z, 0–9, `.` `,` `/` `?` (41 in total), in three groups that can be switche
 
 ## Screens
 The look is a "phosphor scope": green phosphor on a dark instrument panel (amber for a miss or a warning), monospace text, and a round CRT screen as the centrepiece. The app icon and status-bar colour match: green dots and dashes on black.
-- **Home:** readouts for the time limit, WPM and tone; the CRT with the title; Play; links to Stats and Settings.
+- **Home:** readouts for median TTR (over the recent trials of the characters in the lessons that are on), WPM and tone; the CRT with the title; Play; links to Stats and Settings.
 - **Session:** TX and RX lamps (lit while the tone plays and while listening for the answer), and a sweep round the CRT's edge as the timer. *After* the answer (never before), the character is shown large with its dots-and-dashes trace beneath it, and the screen turns green or amber. Then "I was right" and Play/Pause/Stop.
-- **Summary:** a terminal-style printout: number correct out of total, the time limit at the start and end, and the 3 weakest characters.
-- **Stats:** a matrix of characters lit by strength (brighter = stronger). Tapping one shows its trace, accuracy, average response time and strength in a panel above. No charts or history in v1.
+- **Summary:** a terminal-style printout: number correct out of total, the session's median TTR and % instant (correct answers with TTR ≤ 600 ms), and the 3 weakest characters. A summary of each session (date, trials, accuracy, median TTR, the lessons that were on, WPM) is saved, keeping the latest 200.
+- **Stats:**
+  - A matrix of characters lit by strength (brighter = stronger), in the order letters, numbers, symbols, prosigns. Characters in lessons that are off are dimmed. Tapping one shows its trace, accuracy, median TTR and strength in a panel above.
+  - Median TTR per character, against lines at 600 ms (instant) and 2 s.
+  - **Confusions:** which characters were said for which, from wrong answers. Each miss saves the character that was said, if any.
+  - **Session trend:** accuracy and median TTR, one point per saved session summary.
 - **Settings** (saved between sessions):
   - Character speed: 20–40 WPM, default 30
   - Tone: 400–1000 Hz, default 700
   - Session length: 1–30 min, default 5
-  - Letters / Numbers / Symbols switches: default Letters only, and at least one must stay on
+  - Carousel lessons, under the heading "LICW Beginners' Carousel": 15 toggles, a BC1 block and a BC2 block, each labelled with its characters ("BC2.5 · A̅R̅ S̅K̅ B̅T̅"). Default BC1.1 only, and at least one must stay on.
   - Accepted mishearings (aliases), listed by character, each removable, plus suggestions from "I was right" to add
   - Reset progress, with a confirmation step
 
 ## Morse timing
 - Dit = 1200 / WPM ms. Dah = 3 dits. The gap between elements is 1 dit.
+- A prosign is sent as one character, its letters run together with no gap between them: ‹AR› `.-.-.`, ‹SK› `...-.-`, ‹BT› `-...-`, ‹BK› `-...-.-`.
 - No Farnsworth spacing, since there is only one character per trial.
 
 ## Out of scope (v1)
@@ -127,6 +160,6 @@ The look is a "phosphor scope": green phosphor on a dark instrument panel (amber
 - Background or screen-off listening
 - Accounts, sync and profiles
 - Words or groups mode and Farnsworth spacing
-- History charts
+- History charts beyond the session trend
 - Volume and voice speed settings
 - Languages other than English (en-US)

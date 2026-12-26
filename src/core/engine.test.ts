@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createCore } from './app';
-import { createSessionEngine, type EngineSettings, type SessionEngine, type ViewState } from './engine';
+import { ANSWER_LIMIT_MS, createSessionEngine, type EngineSettings, type SessionEngine } from './engine';
 import { createProgress } from './progress';
-import { nextTimeLimit } from './timeLimit';
 import { createFakeDevice, type FakeDevice } from './testing/fakeDevice';
 
 // Seam 1: the session engine driven through its public commands and view state,
@@ -19,7 +18,8 @@ const NAMES: Record<string, string> = {
   K: 'kay', L: 'el', M: 'em', N: 'en', O: 'oh', P: 'pee', Q: 'queue', R: 'are', S: 'es', T: 'tee',
   U: 'you', V: 'vee', W: 'double you', X: 'ex', Y: 'why', Z: 'zee',
 };
-const SYMBOL_ANSWERS: Record<string, string> = { '.': 'period', ',': 'comma', '/': 'slash', '?': 'question mark' };
+/** Lessons with B, D and K in them (L C D, U W B, K M Y), for tests about those letters. */
+const B_D_K_LESSONS = ['BC1.4', 'BC1.6', 'BC2.1'];
 /** A letter other than `ch`, for wrong answers. */
 const otherLetter = (ch: string) => (ch === 'B' ? 'D' : 'B');
 
@@ -30,7 +30,7 @@ function setup(settings?: Partial<EngineSettings>, seed = 1) {
 }
 
 /** The progress service over a saved document, as a fresh app start would see it. */
-const savedProgress = (saved: unknown) => createProgress({ storage: createFakeDevice({ saved }).storage });
+const savedProgress = (saved: unknown) => createProgress(createFakeDevice({ saved }));
 
 /** Advance time until a character tone is playing; returns it. */
 async function untilTone(device: FakeDevice): Promise<string> {
@@ -96,10 +96,10 @@ describe('session engine: core drill loop', () => {
     engine.play();
     expect(device.audio.prepareCount).toBe(1);
     expect(device.mic.running).toBe(true);
-    expect(engine.getView()).toMatchObject({ phase: 'starting', timeLimitMs: 3000 });
+    expect(engine.getView()).toMatchObject({ phase: 'starting' });
     await device.clock.advance(0); // the devices report ready at once
     expect(device.recognizer.running).toBe(true);
-    expect(engine.getView()).toMatchObject({ phase: 'ready', timeLimitMs: 3000 });
+    expect(engine.getView()).toMatchObject({ phase: 'ready' });
     expect(device.audio.calls).toEqual([]);
 
     await device.clock.advance(1000);
@@ -107,13 +107,13 @@ describe('session engine: core drill loop', () => {
     expect(engine.getView()).toMatchObject({ phase: 'playing', answer: null });
   });
 
-  it('plays at the configured speed and tone, from the enabled groups only', async () => {
-    const { device, engine } = setup({ wpm: 30, toneHz: 750, groups: ['numbers', 'symbols'] });
+  it('plays at the configured speed and tone, from the lessons that are on only', async () => {
+    const { device, engine } = setup({ wpm: 30, toneHz: 750, lessons: ['BC2.2', 'BC2.4'] });
     engine.play();
     for (let i = 0; i < 20; i++) {
       await untilTone(device);
       expect(device.audio.playing).toMatchObject({ kind: 'character', wpm: 30, hz: 750 });
-      expect('0123456789.,/?').toContain(device.audio.lastCharacter);
+      expect('59,73?').toContain(device.audio.lastCharacter);
       await device.audio.finish();
       await device.clock.advance(3000);
     }
@@ -128,8 +128,8 @@ describe('session engine: core drill loop', () => {
   });
 
   it('accepts a digit or a symbol returned by the recognizer', async () => {
-    for (const groups of [['numbers'], ['symbols']] as const) {
-      const { device, engine } = setup({ groups: [...groups] });
+    for (const lesson of ['BC2.2', 'BC2.4']) {
+      const { device, engine } = setup({ lessons: [lesson] });
       engine.play();
       const ch = await nextTrial(device);
       device.recognizer.emit(0, ch);
@@ -138,7 +138,7 @@ describe('session engine: core drill loop', () => {
   });
 
   it('accepts a built-in alias', async () => {
-    const { device, engine } = setup({ groups: ['numbers'] });
+    const { device, engine } = setup({ lessons: ['BC2.6'] });
     engine.play();
     await trialFor(device, '6');
     device.recognizer.emit(5, 'sticks');
@@ -146,7 +146,7 @@ describe('session engine: core drill loop', () => {
   });
 
   it('a wrong character ends the trial at once as a miss: the spoken answer straight away, no other sound, no replay', async () => {
-    const { device, engine } = setup({ sessionLengthMs: 3_600_000 });
+    const { device, engine } = setup({ lessons: B_D_K_LESSONS, sessionLengthMs: 3_600_000 });
     engine.play();
     await trialFor(device, 'B');
     const before = device.audio.calls.length;
@@ -166,7 +166,7 @@ describe('session engine: core drill loop', () => {
     const { device, engine } = setup({ sessionLengthMs: 3_600_000 });
     engine.play();
     const ch = await nextTrial(device);
-    await device.clock.advance(engine.getView().timeLimitMs);
+    await device.clock.advance(ANSWER_LIMIT_MS);
     expect(device.audio.playing).toEqual({ kind: 'spoken-answer', ch });
     const before = device.audio.calls.length;
 
@@ -180,27 +180,26 @@ describe('session engine: core drill loop', () => {
   });
 
   it('gives the spoken answer for numbers and symbols after a miss', async () => {
-    for (const [groups, ch] of [
-      [['numbers'], '9'],
-      [['symbols'], '?'],
-      [['letters'], 'X'],
+    for (const [lesson, ch] of [
+      ['BC2.2', '9'],
+      ['BC2.4', '?'],
+      ['BC2.3', 'X'],
     ] as const) {
-      // Missed trials grow the limit, so allow a long session for the character to come up.
-      const { device, engine } = setup({ groups: [...groups], sessionLengthMs: 60 * 60_000 });
+      const { device, engine } = setup({ lessons: [lesson], sessionLengthMs: 60 * 60_000 });
       engine.play();
       await trialFor(device, ch);
-      await device.clock.advance(engine.getView().timeLimitMs);
+      await device.clock.advance(ANSWER_LIMIT_MS);
       expect(device.audio.playing).toEqual({ kind: 'spoken-answer', ch });
     }
   });
 
-  it('times out as a miss if nothing is recognized within 3 s of the tone ending, then gives the spoken answer straight away', async () => {
+  it('times out as a miss if nothing is recognized within 2 s of the tone ending, then gives the spoken answer straight away', async () => {
     const { device, engine } = setup();
     engine.play();
     const ch = await nextTrial(device);
     const before = device.audio.calls.length;
     device.recognizer.emit(0, 'banana');
-    await device.clock.advance(2999);
+    await device.clock.advance(1999);
     expect(engine.getView()).toMatchObject({ phase: 'listening', answer: null });
 
     await device.clock.advance(1);
@@ -278,7 +277,7 @@ describe('session engine: core drill loop', () => {
   });
 
   it('words from before the tone never combine with new ones', async () => {
-    const { device, engine } = setup({ groups: ['symbols'] });
+    const { device, engine } = setup({ lessons: ['BC2.4', 'BC2.7'] });
     engine.play();
     await trialFor(device, '/');
     device.recognizer.emit(0, 'question'); // names "?": a miss
@@ -329,10 +328,10 @@ describe('session engine: core drill loop', () => {
   });
 
   it('ignores speech heard during the spoken answer', async () => {
-    const { device, engine } = setup({ sessionLengthMs: 3_600_000 });
+    const { device, engine } = setup({ lessons: B_D_K_LESSONS, sessionLengthMs: 3_600_000 });
     engine.play();
     await trialFor(device, 'B');
-    await device.clock.advance(engine.getView().timeLimitMs);
+    await device.clock.advance(ANSWER_LIMIT_MS);
     device.recognizer.emit(3, 'Bravo'); // the app's own voice, interim
     device.recognizer.emit(4, 'Bravo', { final: true }); // and as a final result
     await device.audio.finish();
@@ -346,21 +345,21 @@ describe('session engine: core drill loop', () => {
     expect(engine.getView().answer).toMatchObject({ character: next, correct: true });
   });
 
-  it('runs a timer bar for the time limit while listening for each answer', async () => {
+  it('runs a timer bar for the 2 s answer limit while listening for each answer', async () => {
     const { device, engine } = setup();
     engine.play();
     expect(engine.getView().timerBar).toBeNull(); // Ready…
     const first = await untilTone(device);
     expect(engine.getView().timerBar).toBeNull(); // the tone is playing
     await device.audio.finish();
-    const limit = engine.getView().timeLimitMs;
+    const limit = ANSWER_LIMIT_MS;
     const bar = engine.getView().timerBar;
     expect(bar).toMatchObject({ durationMs: limit });
 
     device.recognizer.emit(0, NATO[first]);
     expect(engine.getView().timerBar).toBeNull(); // feedback
     await nextTrial(device);
-    expect(engine.getView().timerBar).toMatchObject({ durationMs: engine.getView().timeLimitMs });
+    expect(engine.getView().timerBar).toMatchObject({ durationMs: ANSWER_LIMIT_MS });
     expect(engine.getView().timerBar!.trial).not.toBe(bar!.trial); // a fresh bar each trial
 
     engine.pause();
@@ -529,7 +528,7 @@ describe('session engine: session controls', () => {
     expect(device.clock.now() - resumedAt).toBeLessThan(10_000);
   });
 
-  it('the summary counts scored characters and shows the time limit at the start and end', async () => {
+  it('the summary counts scored characters', async () => {
     const { device, engine } = setup();
     engine.play();
     const a = await nextTrial(device);
@@ -537,8 +536,7 @@ describe('session engine: session controls', () => {
     const b = await nextTrial(device);
     device.recognizer.emit(1, NATO[otherLetter(b)]); // wrong
     const c = await nextTrial(device);
-    await device.clock.advance(engine.getView().timeLimitMs); // timed out
-    const limitAfterLastTrial = engine.getView().timeLimitMs;
+    await device.clock.advance(ANSWER_LIMIT_MS); // timed out
     const dropped = await untilTone(device);
     engine.stop(); // the character in progress is dropped
     // The two misses are the weakest; the dropped character wasn't scored.
@@ -546,10 +544,8 @@ describe('session engine: session controls', () => {
     expect(weakest.slice(0, 2).sort()).toEqual([b, c].sort());
     if (![a, b, c].includes(dropped)) expect(weakest).not.toContain(dropped);
 
-    expect(engine.getView()).toMatchObject({
-      phase: 'summary',
-      summary: { correct: 1, total: 3, startTimeLimitMs: 3000, endTimeLimitMs: limitAfterLastTrial },
-    });
+    expect(engine.getView()).toMatchObject({ phase: 'summary' });
+    expect(engine.getView().summary).toEqual({ correct: 1, total: 3, medianTtrMs: null, percentInstant: null, weakest });
   });
 
   it('stop while paused shows the summary; the summary returns to Home, and Play starts afresh', async () => {
@@ -641,7 +637,7 @@ describe('session engine: devices-ready gate', () => {
 
     // The 3 s session isn't used up yet: the first trial is not the last.
     await device.audio.finish();
-    await device.clock.advance(engine.getView().timeLimitMs); // a timeout, ending at 4 s on the session clock
+    await device.clock.advance(ANSWER_LIMIT_MS); // a timeout, ending at 4 s on the session clock
     expect(engine.getView().phase).toBe('feedback');
     while (device.audio.playing) await device.audio.finish();
     await device.clock.advance(800); // the miss's overturn window
@@ -887,11 +883,11 @@ describe('session engine: voice-onset timing', () => {
     const { device, engine } = setup();
     engine.play();
     const ch = await nextTrial(device);
-    await device.clock.advance(2000);
-    device.mic.emitOnset(); // a cough at 2.0 s
+    await device.clock.advance(1500);
+    device.mic.emitOnset(); // a cough at 1.5 s
     device.recognizer.emit(0, 'banana');
 
-    await device.clock.advance(2499); // 2.5 s grace from the onset: still waiting at 4.499 s
+    await device.clock.advance(2499); // 2.5 s grace from the onset: still waiting at 3.999 s
     expect(engine.getView()).toMatchObject({ phase: 'listening', answer: null });
 
     await device.clock.advance(1);
@@ -905,7 +901,7 @@ describe('session engine: voice-onset timing', () => {
     const ch = await nextTrial(device);
     await device.clock.advance(200);
     device.mic.emitOnset(); // a cough, no word: its grace period would end before the limit
-    await device.clock.advance(2799); // just inside the 3 s limit
+    await device.clock.advance(1799); // just inside the 2 s limit
     expect(engine.getView()).toMatchObject({ phase: 'listening', answer: null });
     device.recognizer.emit(0, NATO[ch]);
     expect(engine.getView().answer).toMatchObject({ character: ch, correct: true });
@@ -917,19 +913,19 @@ describe('session engine: voice-onset timing', () => {
     const ch = await nextTrial(device);
     await device.clock.advance(500);
     device.mic.emitOnset(); // cough
-    await device.clock.advance(2000);
-    device.mic.emitOnset(); // the answer, at 2.5 s
-    await device.clock.advance(2400); // 4.9 s: past the limit and the cough's grace, within the answer's
+    await device.clock.advance(1000);
+    device.mic.emitOnset(); // the answer, at 1.5 s
+    await device.clock.advance(2400); // 3.9 s: past the limit and the cough's grace, within the answer's
     expect(engine.getView()).toMatchObject({ phase: 'listening', answer: null });
     device.recognizer.emit(0, NATO[ch]);
-    expect(engine.getView().answer).toMatchObject({ character: ch, correct: true, responseMs: 2500 });
+    expect(engine.getView().answer).toMatchObject({ character: ch, correct: true, ttrMs: 1500 });
   });
 
   it('an onset after the limit does not replace an earlier one', async () => {
     const { device, engine } = setup();
     engine.play();
     const ch = await nextTrial(device);
-    await device.clock.advance(2900);
+    await device.clock.advance(1900);
     device.mic.emitOnset();
     await device.clock.advance(300);
     device.mic.emitOnset(); // after the limit: ignored
@@ -946,7 +942,7 @@ describe('session engine: voice-onset timing', () => {
     await device.clock.advance(3200);
     device.mic.emitOnset();
     device.recognizer.emit(0, NATO[ch]);
-    expect(engine.getView().answer).toMatchObject({ character: ch, correct: false, responseMs: null });
+    expect(engine.getView().answer).toMatchObject({ character: ch, correct: false, ttrMs: null });
     expect(device.audio.calls.filter((c) => c.kind === 'chime')).toEqual([]);
   });
 
@@ -954,9 +950,9 @@ describe('session engine: voice-onset timing', () => {
     const { device, engine } = setup();
     engine.play();
     const ch = await nextTrial(device);
-    await device.clock.advance(2800);
+    await device.clock.advance(1800);
     device.mic.emitOnset();
-    await device.clock.advance(1900); // 4.7 s after the tone, 1.9 s after the onset
+    await device.clock.advance(1900); // 3.7 s after the tone, 1.9 s after the onset
     expect(engine.getView()).toMatchObject({ phase: 'listening', answer: null });
 
     device.recognizer.emit(0, NATO[ch]);
@@ -964,7 +960,7 @@ describe('session engine: voice-onset timing', () => {
     expect(device.audio.playing).toEqual({ kind: 'chime' });
   });
 
-  it('records the response time from the tone ending to voice onset, not to recognition', async () => {
+  it('records the TTR from the tone ending to voice onset, not to recognition', async () => {
     const { device, engine } = setup();
     engine.play();
     const ch = await nextTrial(device);
@@ -972,16 +968,16 @@ describe('session engine: voice-onset timing', () => {
     device.mic.emitOnset();
     await device.clock.advance(800);
     device.recognizer.emit(0, NATO[ch]);
-    expect(engine.getView().answer).toMatchObject({ character: ch, correct: true, responseMs: 850 });
+    expect(engine.getView().answer).toMatchObject({ character: ch, correct: true, ttrMs: 850 });
   });
 
-  it('without a detected onset, a word within the limit still counts, timed by recognition', async () => {
+  it('without a detected onset, a word within the limit still counts, timed by recognition, with no TTR', async () => {
     const { device, engine } = setup();
     engine.play();
     const ch = await nextTrial(device);
     await device.clock.advance(1200);
     device.recognizer.emit(0, NATO[ch]);
-    expect(engine.getView().answer).toEqual({ character: ch, correct: true, responseMs: 1200 });
+    expect(engine.getView().answer).toEqual({ character: ch, correct: true, ttrMs: null });
   });
 
   it('play starts the mic level meter straight away; stop turns it off', async () => {
@@ -1010,7 +1006,7 @@ describe('session engine: voice-onset timing', () => {
     const ch = await nextTrial(device);
     await device.clock.advance(900);
     device.recognizer.emit(0, NATO[ch]);
-    expect(engine.getView().answer).toEqual({ character: ch, correct: true, responseMs: 900 });
+    expect(engine.getView().answer).toEqual({ character: ch, correct: true, ttrMs: null });
   });
 });
 
@@ -1183,122 +1179,254 @@ describe('session engine: setup errors', () => {
     expect(device.audio.calls).toEqual([]);
   });
 });
-describe('session engine: adaptive time limit', () => {
-  it('shrinks the limit after a correct answer and grows it after a miss', async () => {
+describe('session engine: fixed answer limit', () => {
+  it('an onset at 1.9 s followed by a matching word is correct', async () => {
     const { device, engine } = setup();
     engine.play();
-    const first = await nextTrial(device);
-    device.recognizer.emit(0, NATO[first]);
-    const afterCorrect = engine.getView().timeLimitMs;
-    expect(afterCorrect).toBeLessThan(3000);
-
-    await device.audio.finish(); // chime
-    const second = await nextTrial(device);
-    device.recognizer.emit(1, NATO[otherLetter(second)]);
-    expect(engine.getView().timeLimitMs).toBeGreaterThan(afterCorrect);
-  });
-
-  it('gives the next trial the new limit, measured to voice onset', async () => {
-    const { device, engine } = setup();
-    engine.play();
-    await nextTrial(device);
-    await device.clock.advance(3000); // miss: the limit grows
-    const grown = engine.getView().timeLimitMs;
-    expect(grown).toBeGreaterThan(3000);
-
     const ch = await nextTrial(device);
-    const onsetMs = (3000 + grown) / 2; // past the old limit, within the new one
-    await device.clock.advance(onsetMs);
+    await device.clock.advance(1900);
     device.mic.emitOnset();
     await device.clock.advance(1000);
-    device.recognizer.emit(1, NATO[ch]);
-    expect(engine.getView().answer).toMatchObject({ character: ch, correct: true, responseMs: onsetMs });
+    device.recognizer.emit(0, NATO[ch]);
+    expect(engine.getView().answer).toEqual({ character: ch, correct: true, ttrMs: 1900 });
   });
 
-  it('keeps the limit between 0.5 s and 6 s', async () => {
+  it('an onset at 2.1 s is a miss, even if the matching word follows', async () => {
     const { device, engine } = setup();
     engine.play();
-    // Miss after miss: it grows up to 6 s and stays there.
-    for (let i = 0; i < 300 && engine.getView().timeLimitMs < 6000; i++) {
-      await nextTrial(device);
-      await device.clock.advance(engine.getView().timeLimitMs); // miss
-      expect(engine.getView().timeLimitMs).toBeLessThanOrEqual(6000);
-    }
-    expect(engine.getView().timeLimitMs).toBe(6000);
-    await nextTrial(device);
-    await device.clock.advance(6000); // miss
-    expect(engine.getView().timeLimitMs).toBe(6000);
-
-    // Correct after correct: it shrinks down to 0.5 s and stays there.
-    for (let i = 0; i < 300 && engine.getView().timeLimitMs > 500; i++) {
-      const ch = await nextTrial(device);
-      device.recognizer.emit(1000 + i, NATO[ch]);
-      expect(engine.getView().timeLimitMs).toBeGreaterThanOrEqual(500);
-    }
-    expect(engine.getView().timeLimitMs).toBe(500);
     const ch = await nextTrial(device);
-    device.recognizer.emit(2000, NATO[ch]);
-    expect(engine.getView().timeLimitMs).toBe(500);
+    await device.clock.advance(2100);
+    device.mic.emitOnset();
+    device.recognizer.emit(0, NATO[ch]);
+    expect(engine.getView().answer).toEqual({ character: ch, correct: false, ttrMs: null });
+  });
+
+  it('with no speech, the trial times out at 2 s and the spoken answer plays', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    const ch = await nextTrial(device);
+    await device.clock.advance(1999);
+    expect(engine.getView()).toMatchObject({ phase: 'listening', answer: null });
+    await device.clock.advance(1);
+    expect(engine.getView()).toMatchObject({ phase: 'feedback', answer: { character: ch, correct: false } });
+    expect(device.audio.playing).toEqual({ kind: 'spoken-answer', ch });
+  });
+
+  it('the limit and the sweep are 2 s on every trial, whatever the earlier answers were', async () => {
+    const { device, engine } = setup({ sessionLengthMs: 3_600_000 });
+    engine.play();
+    for (let i = 0; i < 12; i++) {
+      const ch = await nextTrial(device);
+      expect(engine.getView().timerBar).toMatchObject({ durationMs: ANSWER_LIMIT_MS });
+      if (i < 6) {
+        await device.clock.advance(ANSWER_LIMIT_MS); // six misses in a row
+      } else {
+        // ...then quick correct answers: an onset just inside 2 s still counts.
+        await device.clock.advance(i === 11 ? 1990 : 300);
+        device.mic.emitOnset();
+        device.recognizer.emit(i, NATO[ch]);
+        expect(engine.getView().answer).toMatchObject({ character: ch, correct: true });
+      }
+    }
+    expect(ANSWER_LIMIT_MS).toBe(2000);
+  });
+
+  it('a correct answer timed by onset saves its TTR and when it happened', async () => {
+    const device = createFakeDevice({ wallClockStartMs: 1_700_000_000_000 });
+    const engine = createSessionEngine({ device });
+    engine.play();
+    const ch = await nextTrial(device);
+    await device.clock.advance(700);
+    device.mic.emitOnset();
+    await device.clock.advance(800);
+    device.recognizer.emit(0, NATO[ch]);
+    const at = device.clock.wallMs();
+    expect(savedOutcomes(device, ch)).toEqual([{ correct: true, ttrMs: 700, atMs: at }]);
+  });
+
+  it('a correct answer timed by recognition saves no TTR but still counts as correct', async () => {
+    const device = createFakeDevice({ micFails: true });
+    const engine = createSessionEngine({ device });
+    engine.play();
+    const ch = await nextTrial(device);
+    await device.clock.advance(900);
+    device.recognizer.emit(0, NATO[ch]);
+    expect(engine.getView().answer).toEqual({ character: ch, correct: true, ttrMs: null });
+    expect(savedOutcomes(device, ch)).toEqual([{ correct: true, ttrMs: null, atMs: device.clock.wallMs() }]);
+  });
+
+  it('a miss saves no TTR', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    const ch = await nextTrial(device);
+    await device.clock.advance(ANSWER_LIMIT_MS);
+    expect(savedOutcomes(device, ch)).toEqual([{ correct: false, ttrMs: null, atMs: device.clock.wallMs() }]);
+  });
+});
+
+/** The outcomes saved for `ch`, oldest first. */
+const savedOutcomes = (device: FakeDevice, ch: string) =>
+  (device.storage.doc as { stats: Record<string, { recent: unknown[] }> }).stats[ch].recent;
+
+describe('session engine: confusions', () => {
+  it('a wrong answer saves the character said', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    const ch = await nextTrial(device);
+    device.recognizer.emit(0, NATO[otherLetter(ch)]);
+    expect(savedOutcomes(device, ch)).toEqual([
+      { correct: false, ttrMs: null, said: otherLetter(ch), atMs: device.clock.wallMs() },
+    ]);
+  });
+
+  it('the progress service reports (played → said) pairs with counts, most frequent first', () => {
+    const miss = (said?: string) => ({ correct: false, ttrMs: null, ...(said && { said }), atMs: 1 });
+    const hit = { correct: true, ttrMs: 400, atMs: 1 };
+    const progress = savedProgress({
+      version: 2,
+      stats: {
+        V: { recent: [miss('Z'), hit, miss('Z'), miss('B'), miss('Z'), miss()] },
+        L: { recent: [miss('H'), miss('H'), hit] },
+        E: { recent: [hit, miss()] },
+      },
+    });
+    expect(progress.confusions()).toEqual([
+      { played: 'V', said: 'Z', count: 3 },
+      { played: 'L', said: 'H', count: 2 },
+      { played: 'V', said: 'B', count: 1 },
+    ]);
+  });
+
+  it('the Confusions report is empty with no wrong answers, and counts wrong answers from drills', async () => {
+    const { device, engine, progress } = setup();
+    expect(progress.confusions()).toEqual([]);
+    engine.play();
+    await nextTrial(device);
+    await device.clock.advance(ANSWER_LIMIT_MS); // a timeout: no confusion
+    expect(progress.confusions()).toEqual([]);
+    await device.audio.finish();
+    await device.clock.advance(1000);
+    const next = await nextTrial(device);
+    device.recognizer.emit(0, NATO[otherLetter(next)]);
+    expect(progress.confusions()).toEqual([{ played: next, said: otherLetter(next), count: 1 }]);
+  });
+
+  it('a timeout, and an onset with no word naming a character, save no character said', async () => {
+    const timeout = setup();
+    timeout.engine.play();
+    const timedOut = await nextTrial(timeout.device);
+    await timeout.device.clock.advance(ANSWER_LIMIT_MS);
+    expect(savedOutcomes(timeout.device, timedOut)).toEqual([
+      { correct: false, ttrMs: null, atMs: timeout.device.clock.wallMs() },
+    ]);
+
+    const cough = setup();
+    cough.engine.play();
+    const coughed = await nextTrial(cough.device);
+    await cough.device.clock.advance(500);
+    cough.device.mic.emitOnset();
+    cough.device.recognizer.emit(0, 'banana');
+    await cough.device.clock.advance(2500); // the grace period ends
+    expect(savedOutcomes(cough.device, coughed)).toEqual([
+      { correct: false, ttrMs: null, atMs: cough.device.clock.wallMs() },
+    ]);
+  });
+
+  it('a Correction clears the character said: the button, or saying "right"', async () => {
+    for (const correct of ['button', 'voice'] as const) {
+      const { device, engine } = setup();
+      engine.play();
+      const ch = await nextTrial(device);
+      device.recognizer.emit(0, NATO[otherLetter(ch)]);
+      const missedAt = device.clock.wallMs();
+      if (correct === 'button') engine.iWasRight();
+      else {
+        await device.audio.finish();
+        device.recognizer.emit(1, 'right');
+      }
+      expect(savedOutcomes(device, ch)).toEqual([{ correct: true, ttrMs: null, atMs: missedAt }]);
+    }
   });
 });
 
 describe('session engine: saved state', () => {
-  it('the time limit survives a new engine instance created from the saved state', async () => {
-    const { device, engine } = setup();
-    engine.play();
-    await nextTrial(device);
-    await device.clock.advance(3000); // miss: the limit grows
-    const limit = engine.getView().timeLimitMs;
-    expect(limit).toBeGreaterThan(3000);
-
-    const reloaded = createSessionEngine({ device: createFakeDevice({ saved: device.storage.doc }) });
-    expect(reloaded.getView()).toMatchObject({ phase: 'idle', timeLimitMs: limit });
-  });
-
-  it('saves one document with a schema version after each trial', async () => {
+  it('saves one document with schema version 2 after each trial, with no time limit in it', async () => {
     const { device, engine } = setup();
     expect(device.storage.doc).toBeNull();
     engine.play();
     const ch = await nextTrial(device);
     device.recognizer.emit(0, NATO[ch]);
-    expect(device.storage.doc).toMatchObject({ version: 1, timeLimitMs: engine.getView().timeLimitMs });
+    expect(device.storage.doc).toMatchObject({ version: 2 });
+    expect(device.storage.doc).not.toHaveProperty('timeLimitMs');
   });
 
-  it('keeps the rest of the saved document when it saves the limit', async () => {
+  it('keeps the rest of the saved document when it saves a trial', async () => {
     const saved = {
-      version: 1,
-      settings: { wpm: 25, toneHz: 700, sessionMinutes: 10, groups: ['letters', 'numbers'] },
-      timeLimitMs: 2000,
-      stats: { K: { recent: [{ correct: true, responseMs: 800 }] } },
+      version: 2,
+      settings: { wpm: 25, toneHz: 700, sessionMinutes: 10, lessons: ['BC1.1', 'BC2.2'] },
+      stats: { K: { recent: [{ correct: true, ttrMs: 800, atMs: 5 }] } },
       iWasRightLog: [{ heard: 'sticks', character: '6', atMs: 1234 }],
+      sessions: [{ startMs: 1, trials: 4, correct: 3, medianTtrMs: 800, percentInstant: 25, lessons: ['BC1.1'], wpm: 25 }],
       aliases: { added: { '6': ['sicks'] }, removed: { '5': ['ice'] } },
     };
     const device = createFakeDevice({ saved });
     const engine = createSessionEngine({ device });
-    expect(engine.getView().timeLimitMs).toBe(2000);
     engine.play();
     await nextTrial(device);
-    await device.clock.advance(2000); // miss: the limit grows
+    await device.clock.advance(ANSWER_LIMIT_MS); // miss
     const missed = device.audio.lastCharacter!;
-    expect(engine.getView().timeLimitMs).toBeGreaterThan(2000);
+    const atMs = device.clock.wallMs();
+    const before = missed === 'K' ? saved.stats.K.recent : [];
     expect(device.storage.doc).toEqual({
       ...saved,
-      timeLimitMs: engine.getView().timeLimitMs,
-      stats: { ...saved.stats, [missed]: { recent: [{ correct: false, responseMs: null, timeLimitMs: 2000 }] } },
+      stats: { ...saved.stats, [missed]: { recent: [...before, { correct: false, ttrMs: null, atMs }] } },
     });
+  });
+
+  it('ignores a document saved by the old version: default settings (BC1.1 only), empty stats', async () => {
+    const old = {
+      version: 1,
+      settings: { wpm: 25, toneHz: 650, sessionMinutes: 10, groups: ['numbers'] },
+      timeLimitMs: 2000,
+      stats: { K: { recent: [{ correct: true, responseMs: 800, timeLimitMs: 2000 }] } },
+      iWasRightLog: [{ heard: 'sticks', character: '6', atMs: 1234 }],
+      aliases: { added: { '6': ['sicks'] }, removed: {} },
+    };
+    const progress = savedProgress(old);
+    expect(progress.getSettings()).toEqual({ wpm: 30, toneHz: 700, sessionMinutes: 5, lessons: ['BC1.1'] });
+    expect(progress.characterStats().every((s) => !s.tried)).toBe(true);
+    expect(progress.activeAliases()['6'] ?? []).not.toContain('sicks');
+
+    const device = createFakeDevice({ saved: old });
+    const engine = createSessionEngine({ device });
+    engine.play();
+    const ch = await nextTrial(device);
+    expect('REA').toContain(ch);
+    device.recognizer.emit(0, NATO[ch]);
+    expect(device.storage.doc).toMatchObject({ version: 2, iWasRightLog: [], settings: { wpm: 30, lessons: ['BC1.1'] } });
   });
 
   it.each([
     ['nothing saved', null],
     ['not an object', 'garbage'],
-    ['an unknown schema version', { version: 99, timeLimitMs: 1000 }],
-    ['a limit of the wrong type', { version: 1, timeLimitMs: 'fast' }],
-  ])('starts at 3.0 s when the saved document has %s', (_, saved) => {
-    const engine = createSessionEngine({ device: createFakeDevice({ saved }) });
-    expect(engine.getView().timeLimitMs).toBe(3000);
+    ['an unknown schema version', { version: 99 }],
+  ])('starts from the defaults when the saved document has %s', (_, saved) => {
+    const progress = savedProgress(saved);
+    expect(progress.getSettings()).toEqual({ wpm: 30, toneHz: 700, sessionMinutes: 5, lessons: ['BC1.1'] });
+    expect(progress.characterStats().every((s) => !s.tried)).toBe(true);
   });
 
-  it('starts at 3.0 s when storage cannot be read, and keeps drilling if it cannot be written', async () => {
+  it('reads a version-2 document forgivingly: a bad section falls back to its defaults', () => {
+    const progress = savedProgress({
+      version: 2,
+      settings: 'loud',
+      stats: { K: { recent: [{ correct: true, ttrMs: 800, atMs: 1 }, { correct: 'yes' }] } },
+    });
+    expect(progress.getSettings()).toEqual({ wpm: 30, toneHz: 700, sessionMinutes: 5, lessons: ['BC1.1'] });
+    expect(progress.characterStats().find((s) => s.character === 'K')).toMatchObject({ tried: true, accuracy: 1 });
+  });
+
+  it('keeps drilling if storage cannot be read or written', async () => {
     const device = createFakeDevice();
     const broken = {
       ...device,
@@ -1312,34 +1440,24 @@ describe('session engine: saved state', () => {
       },
     };
     const engine = createSessionEngine({ device: broken });
-    expect(engine.getView().timeLimitMs).toBe(3000);
     engine.play();
     const ch = await nextTrial(device);
     device.recognizer.emit(0, NATO[ch]);
     expect(engine.getView()).toMatchObject({ phase: 'feedback', answer: { correct: true } });
-    expect(engine.getView().timeLimitMs).toBeLessThan(3000);
-  });
-
-  it('clamps a saved limit that is out of bounds', () => {
-    const engine = createSessionEngine({ device: createFakeDevice({ saved: { version: 1, timeLimitMs: 60000 } }) });
-    expect(engine.getView().timeLimitMs).toBe(6000);
   });
 });
 
-
-
-
 describe('session engine: scheduler', () => {
   it.each([1, 2, 3])('never plays the same character twice in a row (seed %i)', async (seed) => {
-    const { device, engine } = setup({ groups: ['symbols'], sessionLengthMs: 3_600_000 }, seed);
+    const { device, engine } = setup({ lessons: ['BC2.4'], sessionLengthMs: 3_600_000 }, seed);
     engine.play();
     let previous = '';
     for (let i = 0; i < 80; i++) {
       const ch = await nextTrial(device);
       expect(ch).not.toBe(previous);
       previous = ch;
-      if (i % 3 === 0) await device.clock.advance(engine.getView().timeLimitMs); // miss
-      else device.recognizer.emit(i, SYMBOL_ANSWERS[ch]);
+      if (i % 3 === 0) await device.clock.advance(ANSWER_LIMIT_MS); // miss
+      else device.recognizer.emit(i, ch);
     }
   });
 
@@ -1353,7 +1471,7 @@ describe('session engine: scheduler', () => {
       played.push(ch);
       if (i % 4 === 0) {
         missedAt.push(i);
-        await device.clock.advance(engine.getView().timeLimitMs);
+        await device.clock.advance(ANSWER_LIMIT_MS);
       } else {
         device.recognizer.emit(i, NATO[ch]);
       }
@@ -1367,7 +1485,7 @@ describe('session engine: scheduler', () => {
     const { device, engine } = setup({ sessionLengthMs: 3_600_000 }, seed);
     engine.play();
     const missed = await nextTrial(device);
-    await device.clock.advance(engine.getView().timeLimitMs); // miss: booked to come back
+    await device.clock.advance(ANSWER_LIMIT_MS); // miss: booked to come back
     let i = 0;
     for (;; i++) {
       const ch = await untilTone(device);
@@ -1392,7 +1510,6 @@ describe('session engine: scheduler', () => {
   /** Run `trials` trials, answering each as `answer(ch)` says; returns how often each character played. */
   async function drill(
     device: FakeDevice,
-    engine: { getView(): ViewState },
     trials: number,
     answer: (ch: string) => 'fast' | 'slow' | 'wrong',
     say: (ch: string) => string = (ch) => ch,
@@ -1403,10 +1520,10 @@ describe('session engine: scheduler', () => {
       counts[ch] = (counts[ch] ?? 0) + 1;
       const how = answer(ch);
       if (how === 'wrong') {
-        await device.clock.advance(engine.getView().timeLimitMs);
+        await device.clock.advance(ANSWER_LIMIT_MS);
         continue;
       }
-      const delay = how === 'fast' ? engine.getView().timeLimitMs * 0.1 : engine.getView().timeLimitMs * 0.95;
+      const delay = how === 'fast' ? ANSWER_LIMIT_MS * 0.1 : ANSWER_LIMIT_MS * 0.95;
       await device.clock.advance(delay);
       device.mic.emitOnset();
       device.recognizer.emit(i, say(ch));
@@ -1415,33 +1532,50 @@ describe('session engine: scheduler', () => {
   }
 
   it('plays characters answered slowly more often than ones answered quickly', async () => {
-    const { device, engine } = setup({ groups: ['numbers'], sessionLengthMs: 3_600_000 });
+    const { device, engine } = setup({ lessons: ['BC1.1', 'BC1.2'], sessionLengthMs: 3_600_000 });
     engine.play();
-    const slow = '01234';
-    const counts = await drill(device, engine, 150, (ch) => (slow.includes(ch) ? 'slow' : 'fast'));
+    const slow = 'REA';
+    const counts = await drill(device, 150, (ch) => (slow.includes(ch) ? 'slow' : 'fast'));
     const total = (chars: string) => [...chars].reduce((n, ch) => n + (counts[ch] ?? 0), 0);
-    expect(total(slow)).toBeGreaterThan(total('56789') * 1.5);
+    expect(total(slow)).toBeGreaterThan(total('TIN') * 1.5);
   });
 
   it('keeps giving strong characters a chance', async () => {
-    const { device, engine } = setup({ groups: ['numbers'], sessionLengthMs: 3_600_000 });
+    const { device, engine } = setup({ lessons: ['BC1.1', 'BC1.2', 'BC1.3'], sessionLengthMs: 3_600_000 });
     engine.play();
-    const counts = await drill(device, engine, 150, (ch) => (ch === '0' ? 'wrong' : 'fast'));
-    expect(Object.keys(counts).sort().join('')).toBe('0123456789');
-    for (const ch of '123456789') expect(counts['0']).toBeGreaterThan(counts[ch]);
+    const counts = await drill(device, 150, (ch) => (ch === 'R' ? 'wrong' : 'fast'));
+    expect(Object.keys(counts).sort().join('')).toBe('AEGINPRST');
+    for (const ch of 'EATINPSG') expect(counts.R).toBeGreaterThan(counts[ch]);
   });
 
-  it('plays only characters from the enabled groups', async () => {
-    const { device, engine } = setup({ groups: ['numbers', 'symbols'], sessionLengthMs: 3_600_000 });
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const NOW = 1_000 * DAY_MS;
+  /** `n` instant correct answers, last heard `agoMs` before NOW. */
+  const instant = (n: number, agoMs = 0) => Array.from({ length: n }, () => ({ correct: true, ttrMs: 400, atMs: NOW - agoMs }));
+  /** The app over saved stats, with BC1.1 to BC1.4 on (R E A T I N P S G L C D) and the wall clock at NOW. */
+  function setupLetters(stats: Record<string, unknown>, seed: number) {
+    const device = createFakeDevice({ seed, saved: { version: 2, stats }, wallClockStartMs: NOW });
+    const { engine } = createCore({ device, settings: { lessons: ['BC1.1', 'BC1.2', 'BC1.3', 'BC1.4'], sessionLengthMs: 3_600_000 } });
+    return { device, engine };
+  }
+
+  it.each([1, 2, 3])('plays untried characters first (seed %i)', async (seed) => {
+    const strong = 'REATIN';
+    const { device, engine } = setupLetters(Object.fromEntries([...strong].map((ch) => [ch, { recent: instant(10) }])), seed);
     engine.play();
-    const played = new Set<string>();
-    for (let i = 0; i < 60; i++) {
-      const ch = await nextTrial(device);
-      played.add(ch);
-      if (i % 2) await device.clock.advance(engine.getView().timeLimitMs);
-      else device.recognizer.emit(i, ch);
-    }
-    for (const ch of played) expect('0123456789.,/?').toContain(ch);
+    const counts = await drill(device, 20, () => 'fast');
+    const total = (chars: string) => [...chars].reduce((n, ch) => n + (counts[ch] ?? 0), 0);
+    expect(total('PSGLCD')).toBeGreaterThan(total(strong) * 2);
+  });
+
+  it.each([1, 2, 3])('plays characters left aside for weeks more often (seed %i)', async (seed) => {
+    const faded = 'REATIN';
+    const stats = Object.fromEntries([...'REATINPSGLCD'].map((ch) => [ch, { recent: instant(10, faded.includes(ch) ? 28 * DAY_MS : 0) }]));
+    const { device, engine } = setupLetters(stats, seed);
+    engine.play();
+    const counts = await drill(device, 8, () => 'fast'); // one trial each restores them, so look early
+    const total = (chars: string) => [...chars].reduce((n, ch) => n + (counts[ch] ?? 0), 0);
+    expect(total(faded)).toBeGreaterThan(total('PSGLCD') * 1.5);
   });
 });
 
@@ -1449,71 +1583,160 @@ describe('session engine: character stats', () => {
   it('lists every character, untried until it has been scored', () => {
     const { progress } = setup();
     const stats = progress.characterStats();
-    expect(stats.map((s) => s.character).join('')).toBe('ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,/?');
-    for (const s of stats) expect(s).toMatchObject({ tried: false, accuracy: null, averageResponseMs: null });
+    expect(stats.map((s) => s.character).join('')).toBe('ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,/?<AR><SK><BT><BK>');
+    for (const s of stats) expect(s).toMatchObject({ tried: false, strength: 0, accuracy: null, medianTtrMs: null });
   });
 
-  it('records accuracy and average response time per character, and they survive a new engine', async () => {
-    const { device, engine, progress } = setup({ groups: ['symbols'], sessionLengthMs: 3_600_000 });
+  it('records accuracy and median TTR per character, and they survive a new engine', async () => {
+    const { device, engine, progress } = setup({ lessons: ['BC2.7'], sessionLengthMs: 3_600_000 });
     engine.play();
     await trialFor(device, '/');
     await device.clock.advance(600);
+    device.mic.emitOnset();
     device.recognizer.emit(0, 'slash'); // correct in 600 ms
     await trialFor(device, '/');
     await device.clock.advance(1000);
+    device.mic.emitOnset();
     device.recognizer.emit(1, 'slash'); // correct in 1000 ms
     await trialFor(device, '/');
     device.recognizer.emit(2, 'comma'); // wrong
     await trialFor(device, '/');
-    await device.clock.advance(engine.getView().timeLimitMs); // timed out
+    await device.clock.advance(ANSWER_LIMIT_MS); // timed out
 
     const slash = (e: { characterStats(): { character: string }[] }) => e.characterStats().find((s) => s.character === '/');
-    expect(slash(progress)).toMatchObject({ tried: true, accuracy: 0.5, averageResponseMs: 800 });
+    expect(slash(progress)).toMatchObject({ tried: true, accuracy: 0.5, medianTtrMs: 800 });
 
     const reloaded = savedProgress(device.storage.doc);
-    expect(slash(reloaded)).toMatchObject({ tried: true, accuracy: 0.5, averageResponseMs: 800 });
+    expect(slash(reloaded)).toMatchObject({ tried: true, accuracy: 0.5, medianTtrMs: 800 });
+  });
+});
+
+describe('progress: strength on the TTR scale', () => {
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const NOW = 1_000 * DAY_MS;
+  /** A saved outcome scored `ago` ms before NOW. */
+  const hit = (ttrMs: number | null, ago = 0) => ({ correct: true, ttrMs, atMs: NOW - ago });
+  const miss = (ago = 0) => ({ correct: false, ttrMs: null, atMs: NOW - ago });
+
+  /** The app over saved outcomes for K, with the wall clock at NOW. */
+  function withK(recent: unknown[]) {
+    const device = createFakeDevice({ saved: { version: 2, stats: { K: { recent } } }, wallClockStartMs: NOW });
+    const { progress } = createCore({ device });
+    const strengthOf = (ch = 'K') => progress.characterStats().find((s) => s.character === ch)!.strength;
+    return { device, progress, strengthOf };
+  }
+
+  it("an untried character's strength is 0", () => {
+    expect(withK([]).strengthOf('Q')).toBe(0);
   });
 
-  it('keeps the stats of characters in disabled groups', async () => {
-    const lettersRun = setup({ groups: ['letters'] });
-    lettersRun.engine.play();
-    const letter = await nextTrial(lettersRun.device);
-    lettersRun.device.recognizer.emit(0, NATO[letter]);
-    lettersRun.engine.stop();
+  it('is scaled down while there are fewer than 5 trials', () => {
+    expect(withK([hit(400), hit(400), hit(400)]).strengthOf()).toBeCloseTo(0.6);
+  });
 
-    const device = createFakeDevice({ saved: lettersRun.device.storage.doc });
-    const numbersOnly = createSessionEngine({ device, settings: { groups: ['numbers'] } });
-    numbersOnly.play();
-    for (let i = 0; i < 5; i++) {
-      const ch = await nextTrial(device);
-      device.recognizer.emit(i, ch);
-    }
-    numbersOnly.stop();
+  it('all correct with a median TTR at or under 600 ms gives 1', () => {
+    expect(withK([hit(300), hit(600), hit(500), hit(1500), hit(550)]).strengthOf()).toBeCloseTo(1);
+  });
 
-    const lettersAgain = savedProgress(device.storage.doc);
-    expect(lettersAgain.characterStats().find((s) => s.character === letter)).toMatchObject({ tried: true, accuracy: 1 });
-    expect(lettersAgain.characterStats().filter((s) => s.tried && /[0-9]/.test(s.character)).length).toBeGreaterThan(0);
+  it('a median TTR at 2 s or more gives 0', () => {
+    expect(withK([hit(2000), hit(2000), hit(2100), hit(500), hit(2000)]).strengthOf()).toBe(0);
+  });
+
+  it('is on a log scale between 600 ms and 2 s', () => {
+    // ln(2000 / 1095) / ln(2000 / 600) ≈ 0.5
+    expect(withK(Array.from({ length: 5 }, () => hit(1095))).strengthOf()).toBeCloseTo(0.5, 2);
+  });
+
+  it('is accuracy × speed over the last 10 trials only', () => {
+    // Old misses beyond the last 10 don't count; 8 of the last 10 correct, all instant.
+    const recent = [miss(), miss(), miss(), miss(), miss(), hit(400), hit(400), hit(400), miss(), hit(400), hit(400), hit(400), miss(), hit(400), hit(400)];
+    expect(withK(recent).strengthOf()).toBeCloseTo(0.8);
+  });
+
+  it('one slow answer among 10 quick ones barely changes it', () => {
+    const quick = Array.from({ length: 10 }, () => hit(450));
+    const before = withK(quick).strengthOf();
+    const after = withK([...quick, hit(1900)]).strengthOf();
+    expect(before).toBeCloseTo(1);
+    expect(after).toBeGreaterThan(0.95);
+  });
+
+  it('correct answers without a TTR count for accuracy only', () => {
+    // No TTR at all: accuracy alone.
+    expect(withK([hit(null), hit(null), hit(null), hit(null), miss()]).strengthOf()).toBeCloseTo(0.8);
+    // Untimed answers don't pull the median TTR either way.
+    expect(withK([hit(null), hit(null), hit(null), hit(500), hit(600)]).strengthOf()).toBeCloseTo(1);
+  });
+
+  it('halves for every 7 days since the character was last heard', async () => {
+    const { device, strengthOf } = withK(Array.from({ length: 5 }, () => hit(400)));
+    expect(strengthOf()).toBeCloseTo(1);
+    await device.clock.advance(7 * DAY_MS);
+    expect(strengthOf()).toBeCloseTo(0.5);
+    await device.clock.advance(7 * DAY_MS);
+    expect(strengthOf()).toBeCloseTo(0.25);
+  });
+
+  it('gives the median TTR of the correct answers that have one', () => {
+    const { progress } = withK([hit(400), hit(900), hit(null), miss(), hit(1200)]);
+    expect(progress.characterStats().find((s) => s.character === 'K')).toMatchObject({ medianTtrMs: 900 });
+    expect(progress.characterStats().find((s) => s.character === 'Q')).toMatchObject({ medianTtrMs: null });
+  });
+
+  it('keeps the last 20 trials per character', async () => {
+    // A miss, then 19 slow hits: one more trial pushes the miss out.
+    const recent = [miss(), ...Array.from({ length: 19 }, () => hit(1900))];
+    const device = createFakeDevice({ saved: { version: 2, stats: { '/': { recent } } }, wallClockStartMs: NOW });
+    const { engine, progress } = createCore({ device, settings: { lessons: ['BC2.7'], sessionLengthMs: 3_600_000 } });
+    engine.play();
+    await trialFor(device, '/');
+    device.recognizer.emit(0, 'slash');
+    engine.stop();
+    expect(progress.characterStats().find((s) => s.character === '/')).toMatchObject({ accuracy: 1 });
   });
 });
 
 describe('session engine: summary weakest characters', () => {
   it('lists the 3 weakest characters, weakest first', async () => {
-    const { device, engine } = setup({ groups: ['symbols'], sessionLengthMs: 3_600_000 });
+    const { device, engine } = setup({ lessons: ['BC2.2', 'BC2.7'], sessionLengthMs: 3_600_000 });
     engine.play();
     for (let i = 0; i < 40; i++) {
       const ch = await nextTrial(device);
       if (ch === ',') {
-        await device.clock.advance(engine.getView().timeLimitMs); // always missed
+        await device.clock.advance(ANSWER_LIMIT_MS); // always missed
         continue;
       }
-      await device.clock.advance(engine.getView().timeLimitMs * (ch === '/' ? 0.9 : 0.1)); // '/' only just in time
+      await device.clock.advance(ANSWER_LIMIT_MS * (ch === '/' ? 0.9 : 0.1)); // '/' only just in time
       device.mic.emitOnset();
-      device.recognizer.emit(i, SYMBOL_ANSWERS[ch]);
+      device.recognizer.emit(i, ch);
     }
     engine.stop();
     const { weakest } = engine.getView().summary!;
     expect(weakest).toHaveLength(3);
     expect(weakest.slice(0, 2)).toEqual([',', '/']);
+  });
+
+  it('ranks by strength on the TTR scale: a character heard only once is weaker than one missed once in 5', async () => {
+    const NOW = 1_000 * 24 * 60 * 60 * 1000;
+    const hit = { correct: true, ttrMs: 400, atMs: NOW };
+    const stats = {
+      '.': { recent: [hit] },
+      ',': { recent: [hit, hit, hit, hit, { correct: false, ttrMs: null, atMs: NOW }] },
+      '/': { recent: Array(10).fill(hit) },
+      '?': { recent: Array(10).fill(hit) },
+      ...Object.fromEntries([...'597316ZJ'].map((c) => [c, { recent: Array(10).fill(hit) }])),
+    };
+    const device = createFakeDevice({ saved: { version: 2, stats }, wallClockStartMs: NOW });
+    // The lessons with . , / ? in them; their other characters are strong too.
+    const lessons = ['BC2.2', 'BC2.4', 'BC2.6', 'BC2.7'];
+    const { engine } = createCore({ device, settings: { lessons, sessionLengthMs: 3_600_000 } });
+    engine.play();
+    const ch = await nextTrial(device);
+    await device.clock.advance(300);
+    device.mic.emitOnset();
+    device.recognizer.emit(0, ch);
+    engine.stop();
+    expect(engine.getView().summary!.weakest.slice(0, 2)).toEqual(['.', ',']);
   });
 
   it('lists fewer when fewer characters have been tried', async () => {
@@ -1530,24 +1753,27 @@ describe('session engine: summary weakest characters', () => {
 
 
 describe('session engine: "I was right"', () => {
-  it('pressing within the window makes the miss correct and undoes the limit change', async () => {
-    const { device, engine } = setup();
+  it('pressing within the window makes the miss correct, with no TTR, and changes nothing about the limit', async () => {
+    const { device, engine } = setup({ sessionLengthMs: 3_600_000 });
     engine.play();
     const ch = await nextTrial(device);
-    await device.clock.advance(3000); // miss: the limit grows from 3.0 s
+    await device.clock.advance(ANSWER_LIMIT_MS); // miss
+    const missedAt = device.clock.wallMs();
     expect(engine.getView()).toMatchObject({ answer: { character: ch, correct: false }, iWasRightAvailable: true });
 
     await device.clock.advance(1000);
     engine.iWasRight();
 
-    // Back to the limit before the miss, then the correct-answer step.
-    const corrected = nextTimeLimit(3000, true);
-    expect(engine.getView()).toMatchObject({
-      answer: { character: ch, correct: true },
-      timeLimitMs: corrected,
-      iWasRightAvailable: false,
-    });
-    expect(device.storage.doc).toMatchObject({ timeLimitMs: corrected });
+    expect(engine.getView()).toMatchObject({ answer: { character: ch, correct: true, ttrMs: null }, iWasRightAvailable: false });
+    expect(savedOutcomes(device, ch)).toEqual([{ correct: true, ttrMs: null, atMs: missedAt }]);
+    expect(device.storage.doc).not.toHaveProperty('timeLimitMs');
+
+    // The next trial still has 2 s.
+    await device.audio.finish();
+    await nextTrial(device);
+    expect(engine.getView().timerBar).toMatchObject({ durationMs: 2000 });
+    await device.clock.advance(1999);
+    expect(engine.getView().phase).toBe('listening');
   });
 
   it('a corrected miss counts as correct in the saved character stats', async () => {
@@ -1575,9 +1801,7 @@ describe('session engine: "I was right"', () => {
     expect(device.audio.playing?.kind).toBe('character');
     expect(engine.getView().iWasRightAvailable).toBe(false);
 
-    const afterMiss = engine.getView().timeLimitMs;
     engine.iWasRight();
-    expect(engine.getView().timeLimitMs).toBe(afterMiss);
     expect(device.storage.doc).toMatchObject({ iWasRightLog: [] });
     expect(savedProgress(device.storage.doc).characterStats().find((s) => s.character === ch)).toMatchObject({ accuracy: 0 });
   });
@@ -1588,9 +1812,8 @@ describe('session engine: "I was right"', () => {
     const ch = await nextTrial(device);
     device.recognizer.emit(0, NATO[ch]);
     expect(engine.getView()).toMatchObject({ answer: { correct: true }, iWasRightAvailable: false });
-    const afterCorrect = engine.getView().timeLimitMs;
     engine.iWasRight();
-    expect(engine.getView().timeLimitMs).toBe(afterCorrect);
+    expect(device.storage.doc).toMatchObject({ iWasRightLog: [] });
   });
 
   it('the window closes when the next character starts or the session pauses', async () => {
@@ -1602,23 +1825,21 @@ describe('session engine: "I was right"', () => {
     await device.clock.advance(800); // next tone starts, within 1.5 s of the miss
     expect(device.audio.playing?.kind).toBe('character');
     expect(engine.getView().iWasRightAvailable).toBe(false);
-    const afterFirstMiss = engine.getView().timeLimitMs;
     engine.iWasRight();
-    expect(engine.getView().timeLimitMs).toBe(afterFirstMiss);
+    expect(device.storage.doc).toMatchObject({ iWasRightLog: [] });
 
     await device.audio.finish();
-    await device.clock.advance(engine.getView().timeLimitMs); // another miss
+    await device.clock.advance(ANSWER_LIMIT_MS); // another miss
     expect(engine.getView().iWasRightAvailable).toBe(true);
     engine.pause();
     expect(engine.getView().iWasRightAvailable).toBe(false);
-    const afterSecondMiss = engine.getView().timeLimitMs;
     engine.iWasRight();
-    expect(engine.getView().timeLimitMs).toBe(afterSecondMiss);
+    expect(device.storage.doc).toMatchObject({ iWasRightLog: [] });
   });
 
   it('logs the correction with what was heard, the target and the date', async () => {
     const device = createFakeDevice({ wallClockStartMs: 1_800_000_000_000 });
-    const engine = createSessionEngine({ device });
+    const engine = createSessionEngine({ device, settings: { lessons: B_D_K_LESSONS } });
     engine.play();
     await trialFor(device, 'D');
     device.recognizer.emit(500, 'Bravo'); // heard as another character: a miss
@@ -1630,13 +1851,13 @@ describe('session engine: "I was right"', () => {
   });
 
   it('logs what was heard before a timeout, and appends to the existing log', async () => {
-    const saved = { version: 1, timeLimitMs: 3000, iWasRightLog: [{ heard: 'sticks', character: '6', atMs: 1234 }] };
+    const saved = { version: 2, iWasRightLog: [{ heard: 'sticks', character: '6', atMs: 1234 }] };
     const device = createFakeDevice({ saved });
-    const engine = createSessionEngine({ device });
+    const engine = createSessionEngine({ device, settings: { lessons: B_D_K_LESSONS } });
     engine.play();
     await trialFor(device, 'D');
     device.recognizer.emit(500, 'flibbert'); // names no character
-    await device.clock.advance(engine.getView().timeLimitMs);
+    await device.clock.advance(ANSWER_LIMIT_MS);
     engine.iWasRight();
 
     expect(device.storage.doc).toMatchObject({
@@ -1653,21 +1874,13 @@ describe('session engine: "I was right"', () => {
     await nextTrial(device);
     await device.clock.advance(3000); // miss
     engine.iWasRight();
-    const afterCorrection = engine.getView().timeLimitMs;
     await device.audio.finish(); // spoken answer
     await device.clock.advance(800);
     await nextTrial(device);
-    await device.clock.advance(afterCorrection); // a real miss
-    const afterRealMiss = engine.getView().timeLimitMs;
-    expect(afterRealMiss).toBeGreaterThan(afterCorrection);
+    await device.clock.advance(ANSWER_LIMIT_MS); // a real miss
     engine.stop();
 
-    expect(engine.getView().summary).toMatchObject({
-      correct: 1,
-      total: 2,
-      startTimeLimitMs: 3000,
-      endTimeLimitMs: afterRealMiss,
-    });
+    expect(engine.getView().summary).toMatchObject({ correct: 1, total: 2 });
   });
 
   it('a miss that ends the session can still be overturned from the summary', async () => {
@@ -1688,10 +1901,9 @@ describe('session engine: "I was right"', () => {
     expect(engine.getView()).toMatchObject({
       phase: 'summary',
       iWasRightAvailable: false,
-      summary: { correct: 1, total: 1, endTimeLimitMs: nextTimeLimit(3000, true) },
+      summary: { correct: 1, total: 1 },
     });
     expect(progress.characterStats().find((s) => s.character === ch)).toMatchObject({ accuracy: 1 });
-    expect(device.storage.doc).toMatchObject({ timeLimitMs: nextTimeLimit(3000, true) });
   });
 
   it('on the summary, the button still goes away after about 1.5 s', async () => {
@@ -1729,9 +1941,9 @@ describe('session engine: "I was right"', () => {
 
 describe('session engine: saying "right"', () => {
   /** Play until a trial times out as a miss; its spoken answer is playing. Returns the character. */
-  async function miss(device: FakeDevice, engine: SessionEngine): Promise<string> {
+  async function miss(device: FakeDevice): Promise<string> {
     const ch = await nextTrial(device);
-    await device.clock.advance(engine.getView().timeLimitMs);
+    await device.clock.advance(ANSWER_LIMIT_MS);
     return ch;
   }
 
@@ -1745,14 +1957,12 @@ describe('session engine: saying "right"', () => {
     const before = device.audio.calls.length;
     device.recognizer.emit(1, 'right');
 
-    const corrected = nextTimeLimit(3000, true);
     expect(engine.getView()).toMatchObject({
       phase: 'feedback',
       answer: { character: ch, correct: true },
-      timeLimitMs: corrected,
       iWasRightAvailable: false,
     });
-    expect(device.storage.doc).toMatchObject({ timeLimitMs: corrected, iWasRightLog: [{ heard: 'flibbert', character: ch }] });
+    expect(device.storage.doc).toMatchObject({ iWasRightLog: [{ heard: 'flibbert', character: ch }] });
     expect(savedProgress(device.storage.doc).characterStats().find((s) => s.character === ch)).toMatchObject({ accuracy: 1 });
     expect(device.audio.playing).toEqual({ kind: 'chime' });
 
@@ -1767,7 +1977,7 @@ describe('session engine: saying "right"', () => {
     for (const said of ['I was right', "That's right.", 'Right!']) {
       const { device, engine } = setup();
       engine.play();
-      await miss(device, engine);
+      await miss(device);
       await device.audio.finish();
       device.recognizer.emit(0, said);
       expect(engine.getView().answer).toMatchObject({ correct: true });
@@ -1777,7 +1987,7 @@ describe('session engine: saying "right"', () => {
   it('"right" heard during the spoken answer counts; the chime waits until the spoken answer ends', async () => {
     const { device, engine } = setup();
     engine.play();
-    const ch = await miss(device, engine);
+    const ch = await miss(device);
     device.recognizer.emit(0, 'I was right');
     expect(engine.getView()).toMatchObject({ answer: { character: ch, correct: true }, iWasRightAvailable: false });
     expect(device.audio.playing).toEqual({ kind: 'spoken-answer', ch });
@@ -1790,7 +2000,7 @@ describe('session engine: saying "right"', () => {
   });
 
   it('"right" added to the misheard answer counts, even as a final result straight away', async () => {
-    const { device, engine } = setup();
+    const { device, engine } = setup({ lessons: B_D_K_LESSONS });
     engine.play();
     await trialFor(device, 'D');
     device.recognizer.emit(0, 'Bravo'); // misheard: a miss
@@ -1800,10 +2010,10 @@ describe('session engine: saying "right"', () => {
   });
 
   it('repeating the character, or any other word, does not overturn the miss', async () => {
-    const { device, engine } = setup({ sessionLengthMs: 3_600_000 });
+    const { device, engine } = setup({ lessons: B_D_K_LESSONS, sessionLengthMs: 3_600_000 });
     engine.play();
     await trialFor(device, 'B');
-    await device.clock.advance(engine.getView().timeLimitMs); // miss
+    await device.clock.advance(ANSWER_LIMIT_MS); // miss
     device.recognizer.emit(0, 'Bravo');
     await device.audio.finish();
     device.recognizer.emit(1, 'Bravo');
@@ -1824,7 +2034,7 @@ describe('session engine: saying "right"', () => {
     await device.audio.finish();
     expect(device.audio.playing).toBeNull();
 
-    const second = await miss(device, engine);
+    const second = await miss(device);
     await device.audio.finish();
     await device.clock.advance(800); // the next tone starts: the window has closed
     expect(device.audio.playing?.kind).toBe('character');
@@ -1839,7 +2049,7 @@ describe('session engine: saying "right"', () => {
   it('a voice onset in the window holds the next trial for the grace period; without one the pace is unchanged', async () => {
     const { device, engine } = setup({ sessionLengthMs: 3_600_000 });
     engine.play();
-    await miss(device, engine);
+    await miss(device);
     await device.clock.advance(300);
     device.mic.emitOnset(); // the user starts speaking during the spoken answer
     const onsetAt = device.clock.now();
@@ -1851,7 +2061,7 @@ describe('session engine: saying "right"', () => {
 
     // No onset: the next trial 0.8 s after the spoken answer.
     await device.audio.finish();
-    await device.clock.advance(engine.getView().timeLimitMs); // another miss
+    await device.clock.advance(ANSWER_LIMIT_MS); // another miss
     await device.audio.finish();
     await device.clock.advance(800);
     expect(device.audio.playing?.kind).toBe('character');
@@ -1860,7 +2070,7 @@ describe('session engine: saying "right"', () => {
   it('an onset in the gap after the spoken answer holds the next trial too, and "right" then ends the wait', async () => {
     const { device, engine } = setup();
     engine.play();
-    await miss(device, engine);
+    await miss(device);
     await device.audio.finish();
     await device.clock.advance(600);
     device.mic.emitOnset();
@@ -1876,7 +2086,7 @@ describe('session engine: saying "right"', () => {
   it('after the button, an onset no longer holds the next trial', async () => {
     const { device, engine } = setup();
     engine.play();
-    await miss(device, engine);
+    await miss(device);
     device.mic.emitOnset();
     await device.audio.finish();
     engine.iWasRight();
@@ -1887,7 +2097,7 @@ describe('session engine: saying "right"', () => {
   it('on the last trial, the window and its wait come before the summary, and "right" there counts', async () => {
     const { device, engine } = setup({ sessionLengthMs: 1 });
     engine.play();
-    const ch = await miss(device, engine); // the session's time is up
+    const ch = await miss(device); // the session's time is up
     await device.audio.finish();
     device.mic.emitOnset();
     await device.clock.advance(1000);
@@ -1897,7 +2107,7 @@ describe('session engine: saying "right"', () => {
     expect(engine.getView()).toMatchObject({
       phase: 'summary',
       iWasRightAvailable: false,
-      summary: { correct: 1, total: 1, endTimeLimitMs: nextTimeLimit(3000, true) },
+      summary: { correct: 1, total: 1 },
     });
     expect(device.storage.doc).toMatchObject({ iWasRightLog: [{ character: ch }] });
   });
@@ -1906,14 +2116,14 @@ describe('session engine: saying "right"', () => {
     for (const order of [['voice', 'button'], ['button', 'voice']] as const) {
       const { device, engine } = setup();
       engine.play();
-      await miss(device, engine);
+      await miss(device);
       let index = 0;
       for (const way of order) {
         if (way === 'button') engine.iWasRight();
         else device.recognizer.emit(index++, 'right');
       }
       const view = engine.getView();
-      expect(view.timeLimitMs).toBe(nextTimeLimit(3000, true));
+      expect(view.answer).toMatchObject({ correct: true });
       expect((device.storage.doc as { iWasRightLog: unknown[] }).iWasRightLog).toHaveLength(1);
       expect(view.summary).toBeNull();
     }
@@ -1923,7 +2133,7 @@ describe('session engine: saying "right"', () => {
     const device = createFakeDevice({ micFails: true });
     const { engine } = createCore({ device });
     engine.play();
-    const ch = await miss(device, engine);
+    const ch = await miss(device);
     await device.audio.finish();
     await device.clock.advance(500);
     device.recognizer.emit(0, 'right');
@@ -1933,7 +2143,7 @@ describe('session engine: saying "right"', () => {
   it('pausing closes the window: "right" heard afterwards does nothing', async () => {
     const { device, engine } = setup();
     engine.play();
-    await miss(device, engine);
+    await miss(device);
     engine.pause();
     device.recognizer.emit(0, 'right');
     expect(device.storage.doc).toMatchObject({ iWasRightLog: [] });
@@ -1941,15 +2151,15 @@ describe('session engine: saying "right"', () => {
 });
 
 describe('session engine: settings', () => {
-  const savedWith = (settings: object) => ({ version: 1, settings: { wpm: 20, toneHz: 600, sessionMinutes: 5, groups: ['letters'], ...settings } });
+  const savedWith = (settings: object) => ({ version: 2, settings: { wpm: 20, toneHz: 600, sessionMinutes: 5, lessons: ['BC1.1'], ...settings } });
 
-  it('plays at the saved speed and tone, from the saved groups', async () => {
-    const device = createFakeDevice({ saved: savedWith({ wpm: 32, toneHz: 850, groups: ['numbers'] }) });
+  it('plays at the saved speed and tone, from the saved lessons', async () => {
+    const device = createFakeDevice({ saved: savedWith({ wpm: 32, toneHz: 850, lessons: ['BC2.9'] }) });
     const engine = createSessionEngine({ device });
     engine.play();
     await untilTone(device);
     expect(device.audio.playing).toMatchObject({ kind: 'character', wpm: 32, hz: 850 });
-    expect('0123456789').toContain(device.audio.lastCharacter);
+    expect('04').toContain(device.audio.lastCharacter);
   });
 
   it('changed speed, tone and session length apply to the next session, and are saved', async () => {
@@ -1960,7 +2170,7 @@ describe('session engine: settings', () => {
     engine.closeSummary();
 
     expect(progress.changeSettings({ wpm: 25, toneHz: 450, sessionMinutes: 1 })).toMatchObject({ wpm: 25, toneHz: 450, sessionMinutes: 1 });
-    expect(progress.getSettings()).toEqual({ wpm: 25, toneHz: 450, sessionMinutes: 1, groups: ['letters'] });
+    expect(progress.getSettings()).toEqual({ wpm: 25, toneHz: 450, sessionMinutes: 1, lessons: ['BC1.1'] });
     const startedMs = device.clock.now();
     engine.play();
     await untilTone(device);
@@ -1971,52 +2181,22 @@ describe('session engine: settings', () => {
     expect(lengthMs).toBeLessThan(75_000);
 
     const reloaded = savedProgress(device.storage.doc);
-    expect(reloaded.getSettings()).toEqual({ wpm: 25, toneHz: 450, sessionMinutes: 1, groups: ['letters'] });
-  });
-
-  it('will not turn off the last enabled group', () => {
-    const { device, progress } = setup();
-    expect(progress.changeSettings({ groups: [] })).toMatchObject({ groups: ['letters'] });
-    progress.changeSettings({ groups: ['numbers'] });
-    expect(progress.changeSettings({ groups: [] })).toMatchObject({ groups: ['numbers'] });
-    const reloaded = savedProgress(device.storage.doc);
-    expect(reloaded.getSettings().groups).toEqual(['numbers']);
-  });
-
-  it('says which groups can be turned off: any but the last one enabled', () => {
-    const { progress } = setup();
-    const only = progress.changeSettings({ groups: ['numbers'] });
-    expect(progress.canTurnOffGroup(only, 'numbers')).toBe(false);
-    const two = progress.changeSettings({ groups: ['numbers', 'symbols'] });
-    expect(progress.canTurnOffGroup(two, 'numbers')).toBe(true);
-    expect(progress.canTurnOffGroup(two, 'symbols')).toBe(true);
+    expect(reloaded.getSettings()).toEqual({ wpm: 25, toneHz: 450, sessionMinutes: 1, lessons: ['BC1.1'] });
   });
 
   it('keeps numbers within their ranges', () => {
     const { progress } = setup();
     expect(progress.changeSettings({ wpm: 99, toneHz: 50, sessionMinutes: 0 })).toEqual({
-      wpm: 40, toneHz: 400, sessionMinutes: 1, groups: ['letters'],
+      wpm: 40, toneHz: 400, sessionMinutes: 1, lessons: ['BC1.1'],
     });
     expect(progress.changeSettings({ wpm: 2, toneHz: 5000, sessionMinutes: 45 })).toMatchObject({ wpm: 20, toneHz: 1000, sessionMinutes: 30 });
-  });
-
-  it('turning on Numbers and Symbols brings them into play next session', async () => {
-    const { device, engine, progress } = setup();
-    progress.changeSettings({ groups: ['letters', 'numbers', 'symbols'], sessionMinutes: 30 });
-    engine.play();
-    const played = new Set<string>();
-    for (let i = 0; i < 150; i++) {
-      const ch = await nextTrial(device);
-      played.add(ch);
-      device.recognizer.emit(i, ch);
-    }
-    expect([...played].some((ch) => /[0-9]/.test(ch))).toBe(true);
-    expect([...played].some((ch) => '.,/?'.includes(ch))).toBe(true);
-    expect([...played].some((ch) => /[A-Z]/.test(ch))).toBe(true);
   });
 });
 
 describe('session engine: numbers and symbols', () => {
+  /** Every lesson with a number or a symbol in it. */
+  const NUMBER_AND_SYMBOL_LESSONS = ['BC2.2', 'BC2.4', 'BC2.6', 'BC2.7', 'BC2.8', 'BC2.9'];
+
   it.each([
     ['9', 'nine', 'an ordinary word'],
     ['9', 'niner', 'NATO'],
@@ -2033,7 +2213,7 @@ describe('session engine: numbers and symbols', () => {
     ['/', '/', 'the raw symbol'],
     ['?', '?', 'the raw symbol'],
   ])('a %s trial is answered by "%s" (%s)', async (ch, said) => {
-    const { device, engine } = setup({ groups: ['numbers', 'symbols'], sessionLengthMs: 3_600_000 });
+    const { device, engine } = setup({ lessons: NUMBER_AND_SYMBOL_LESSONS, sessionLengthMs: 3_600_000 });
     engine.play();
     await trialFor(device, ch);
     device.recognizer.emit(0, said);
@@ -2041,51 +2221,219 @@ describe('session engine: numbers and symbols', () => {
   });
 
   it.each(['0', '1', '4', '9', '.', ',', '/', '?'])('a missed %s gets its spoken answer', async (ch) => {
-    const { device, engine } = setup({ groups: ['numbers', 'symbols'], sessionLengthMs: 3_600_000 });
+    const { device, engine } = setup({ lessons: NUMBER_AND_SYMBOL_LESSONS, sessionLengthMs: 3_600_000 });
     engine.play();
     await trialFor(device, ch);
-    await device.clock.advance(engine.getView().timeLimitMs);
+    await device.clock.advance(ANSWER_LIMIT_MS);
     expect(device.audio.playing).toEqual({ kind: 'spoken-answer', ch });
+  });
+});
+
+describe('session engine: session summaries', () => {
+  /** Answer the next trial correctly, with a voice onset `ttrMs` after the tone ends. */
+  async function correctAfter(device: FakeDevice, index: number, ttrMs: number): Promise<string> {
+    const ch = await nextTrial(device);
+    await device.clock.advance(ttrMs);
+    device.mic.emitOnset();
+    device.recognizer.emit(index, NATO[ch]);
+    return ch;
+  }
+
+  /** Miss the next trial by letting it time out. */
+  async function timeOut(device: FakeDevice): Promise<string> {
+    const ch = await nextTrial(device);
+    await device.clock.advance(ANSWER_LIMIT_MS);
+    return ch;
+  }
+
+  it('the summary view gives the session\'s median TTR and % instant', async () => {
+    const { device, engine } = setup({ sessionLengthMs: 3_600_000 });
+    engine.play();
+    await correctAfter(device, 0, 400); // instant
+    await correctAfter(device, 1, 1000);
+    await correctAfter(device, 2, 500); // instant
+    await correctAfter(device, 3, 1200);
+    await timeOut(device); // a miss has no TTR
+    engine.stop();
+    expect(engine.getView().summary).toMatchObject({ correct: 4, total: 5, medianTtrMs: 750, percentInstant: 50 });
+  });
+
+  it('median TTR and % instant are null when the session has no TTR', async () => {
+    const device = createFakeDevice({ micFails: true });
+    const { engine } = createCore({ device });
+    engine.play();
+    const ch = await nextTrial(device);
+    device.recognizer.emit(0, NATO[ch]); // correct, timed by recognition
+    engine.stop();
+    expect(engine.getView().summary).toMatchObject({ correct: 1, total: 1, medianTtrMs: null, percentInstant: null });
+  });
+
+  it('a session with no scored trial saves no summary', async () => {
+    const { device, engine, progress } = setup();
+    engine.play();
+    await untilTone(device);
+    engine.stop(); // back to Home: nothing scored
+    expect(engine.getView().phase).toBe('idle');
+    expect(progress.sessionSummaries()).toEqual([]);
+  });
+
+  it('an ended session saves one summary: start time, trials, correct, median TTR, % instant, lessons and WPM', async () => {
+    const device = createFakeDevice({ wallClockStartMs: 1_700_000_000_000 });
+    const { engine, progress } = createCore({ device, settings: { wpm: 25, lessons: ['BC1.1', 'BC1.2'], sessionLengthMs: 3_600_000 } });
+    await device.clock.advance(5000);
+    engine.play();
+    const startMs = 1_700_000_005_000;
+    await correctAfter(device, 0, 400);
+    await correctAfter(device, 1, 1000);
+    await timeOut(device);
+    engine.stop();
+    const saved = [{ startMs, trials: 3, correct: 2, medianTtrMs: 700, percentInstant: 50, lessons: ['BC1.1', 'BC1.2'], wpm: 25 }];
+    expect(progress.sessionSummaries()).toEqual(saved);
+    engine.closeSummary();
+    expect(progress.sessionSummaries()).toEqual(saved); // closing the summary saves nothing more
+  });
+
+  it('a session timed by recognition saves null median TTR and % instant', async () => {
+    const device = createFakeDevice({ micFails: true });
+    const { engine, progress } = createCore({ device });
+    engine.play();
+    const ch = await nextTrial(device);
+    device.recognizer.emit(0, NATO[ch]);
+    engine.stop();
+    expect(progress.sessionSummaries()).toMatchObject([{ trials: 1, correct: 1, medianTtrMs: null, percentInstant: null }]);
+  });
+
+  it('a miss overturned from the summary updates the saved summary', async () => {
+    const { device, engine, progress } = setup();
+    engine.play();
+    await timeOut(device);
+    engine.stop();
+    expect(progress.sessionSummaries()).toMatchObject([{ trials: 1, correct: 0 }]);
+    engine.iWasRight();
+    expect(progress.sessionSummaries()).toMatchObject([{ trials: 1, correct: 1 }]);
+  });
+
+  it('each session adds one summary, oldest first, and only the latest 200 are kept', async () => {
+    const old = Array.from({ length: 200 }, (_, i) => ({
+      startMs: i, trials: 10, correct: 5, medianTtrMs: 900, percentInstant: 20, lessons: ['BC1.1'], wpm: 30,
+    }));
+    const device = createFakeDevice({ saved: { version: 2, sessions: old }, wallClockStartMs: 1_000_000 });
+    const { engine, progress } = createCore({ device });
+    expect(progress.sessionSummaries()).toEqual(old);
+    engine.play();
+    await timeOut(device);
+    engine.stop();
+    const summaries = progress.sessionSummaries();
+    expect(summaries).toHaveLength(200);
+    expect(summaries[0]).toEqual(old[1]);
+    expect(summaries[199]).toMatchObject({ startMs: 1_000_000, trials: 1, correct: 0 });
+  });
+});
+
+describe('progress: session trend', () => {
+  const summary = (startMs: number, trials: number, correct: number, medianTtrMs: number | null) => ({
+    startMs, trials, correct, medianTtrMs, percentInstant: medianTtrMs === null ? null : 50, lessons: ['BC1.1'], wpm: 30,
+  });
+
+  it('is empty with no saved sessions', () => {
+    expect(savedProgress({ version: 2 }).sessionTrend()).toEqual([]);
+  });
+
+  it('gives one point per saved session, oldest to newest, with accuracy and median TTR (null where there was none)', () => {
+    const progress = savedProgress({
+      version: 2,
+      sessions: [summary(1000, 10, 5, 900), summary(2000, 4, 3, null), summary(3000, 20, 18, 550)],
+    });
+    expect(progress.sessionTrend()).toEqual([
+      { startMs: 1000, accuracy: 0.5, medianTtrMs: 900 },
+      { startMs: 2000, accuracy: 0.75, medianTtrMs: null },
+      { startMs: 3000, accuracy: 0.9, medianTtrMs: 550 },
+    ]);
+  });
+
+  it('drops saved sessions whose trial counts make no sense (no trials, more correct than trials, negative correct)', () => {
+    const progress = savedProgress({
+      version: 2,
+      sessions: [
+        summary(1000, 0, 0, null),
+        summary(2000, 4, 5, 700),
+        summary(3000, 4, -1, 700),
+        summary(4000, 4, 2, 800),
+      ],
+    });
+    expect(progress.sessionTrend()).toEqual([{ startMs: 4000, accuracy: 0.5, medianTtrMs: 800 }]);
+    expect(progress.sessionSummaries()).toHaveLength(1);
+  });
+});
+
+describe('progress: Home median TTR', () => {
+  const hit = (ttrMs: number | null) => ({ correct: true, ttrMs, atMs: 1 });
+  const miss = { correct: false, ttrMs: null, atMs: 1 };
+
+  it('is the median TTR over the recent trials of the characters in the lessons that are on', () => {
+    const progress = savedProgress({
+      version: 2,
+      settings: { wpm: 30, toneHz: 700, sessionMinutes: 5, lessons: ['BC1.1'] }, // R E A
+      stats: {
+        R: { recent: [hit(400), miss, hit(null)] },
+        E: { recent: [hit(1000), hit(600)] },
+        // Only the last 10 count (the strength window): the two 50s are older.
+        A: { recent: [hit(50), hit(50), ...Array.from({ length: 10 }, () => hit(1500))] },
+        T: { recent: [hit(100), hit(100), hit(100)] }, // lesson off: not counted
+      },
+    });
+    // R 400 · E 600 1000 · A 1500 ×10 → 13 TTRs; the median is the 7th: 1500.
+    expect(progress.recentMedianTtrMs()).toBe(1500);
+  });
+
+  it('counts only the lessons that are on: turning one on adds its characters', () => {
+    const doc = {
+      version: 2,
+      settings: { wpm: 30, toneHz: 700, sessionMinutes: 5, lessons: ['BC1.1'] },
+      stats: { R: { recent: [hit(400)] }, T: { recent: [hit(800), hit(900)] } },
+    };
+    const device = createFakeDevice({ saved: doc });
+    const progress = createProgress(device);
+    expect(progress.recentMedianTtrMs()).toBe(400);
+    progress.changeSettings({ lessons: ['BC1.1', 'BC1.2'] }); // T I N
+    expect(progress.recentMedianTtrMs()).toBe(800);
+  });
+
+  it('is null with no TTR', () => {
+    expect(savedProgress(null).recentMedianTtrMs()).toBeNull();
+    const progress = savedProgress({
+      version: 2,
+      settings: { wpm: 30, toneHz: 700, sessionMinutes: 5, lessons: ['BC1.1'] },
+      stats: { R: { recent: [miss, hit(null)] }, T: { recent: [hit(500)] } },
+    });
+    expect(progress.recentMedianTtrMs()).toBeNull();
   });
 });
 
 describe('session engine: reset progress', () => {
   const saved = {
-    version: 1,
-    settings: { wpm: 25, toneHz: 700, sessionMinutes: 10, groups: ['letters', 'numbers'] },
-    timeLimitMs: 1500,
-    stats: { K: { recent: [{ correct: true, responseMs: 800, timeLimitMs: 2000 }] } },
+    version: 2,
+    settings: { wpm: 25, toneHz: 700, sessionMinutes: 10, lessons: ['BC1.1', 'BC2.2'] },
+    stats: { K: { recent: [{ correct: true, ttrMs: 800, atMs: 1 }] } },
     iWasRightLog: [{ heard: 'sticks', character: '6', atMs: 1234 }],
+    sessions: [{ startMs: 1, trials: 4, correct: 3, medianTtrMs: 800, percentInstant: 25, lessons: ['BC1.1'], wpm: 25 }],
     aliases: { added: { '6': ['sicks'] }, removed: { '5': ['ice'] } },
   };
 
-  it('clears stats, the time limit and the "I was right" log, and keeps settings and alias changes', () => {
+  it('clears stats, session summaries and the "I was right" log, and keeps settings and alias changes', () => {
     const device = createFakeDevice({ saved });
-    const { engine, progress } = createCore({ device });
+    const { progress } = createCore({ device });
     progress.resetProgress();
     expect(device.storage.doc).toEqual({
-      version: 1,
+      version: 2,
       settings: saved.settings,
-      timeLimitMs: 3000,
       stats: {},
       iWasRightLog: [],
+      sessions: [],
       aliases: saved.aliases,
     });
-    expect(engine.getView().timeLimitMs).toBe(3000);
     expect(progress.characterStats().every((s) => !s.tried)).toBe(true);
-  });
-
-  it('the next session starts from the reset limit', async () => {
-    const device = createFakeDevice({ saved });
-    const { engine, progress } = createCore({ device });
-    progress.resetProgress();
-    engine.play();
-    await nextTrial(device);
-    expect(engine.getView().timerBar).toMatchObject({ durationMs: 3000 });
-    await device.clock.advance(2999);
-    expect(engine.getView().phase).toBe('listening');
-    await device.clock.advance(1);
-    expect(engine.getView().phase).toBe('feedback');
+    expect(progress.sessionSummaries()).toEqual([]);
   });
 
   it('does nothing during a session', async () => {
@@ -2094,7 +2442,7 @@ describe('session engine: reset progress', () => {
     engine.play();
     await untilTone(device);
     progress.resetProgress();
-    expect(device.storage.doc).toMatchObject({ timeLimitMs: 1500, iWasRightLog: saved.iWasRightLog });
+    expect(device.storage.doc).toMatchObject({ stats: saved.stats, iWasRightLog: saved.iWasRightLog, sessions: saved.sessions });
   });
 });
 
@@ -2104,13 +2452,13 @@ describe('session engine: mishearing list', () => {
   async function correctMishearing(device: FakeDevice, engine: ReturnType<typeof createSessionEngine>, ch: string, heard: string) {
     await trialFor(device, ch);
     device.recognizer.emit(index++, heard);
-    await device.clock.advance(engine.getView().timeLimitMs);
+    await device.clock.advance(ANSWER_LIMIT_MS);
     expect(engine.getView()).toMatchObject({ answer: { character: ch, correct: false }, iWasRightAvailable: true });
     engine.iWasRight();
   }
 
   it('a heard word corrected to the same character twice is suggested, with its count', async () => {
-    const { device, engine, progress } = setup({ sessionLengthMs: 3_600_000 });
+    const { device, engine, progress } = setup({ lessons: B_D_K_LESSONS, sessionLengthMs: 3_600_000 });
     engine.play();
     await correctMishearing(device, engine, 'D', 'Meal');
     await correctMishearing(device, engine, 'D', 'meal.');
@@ -2119,19 +2467,19 @@ describe('session engine: mishearing list', () => {
   });
 
   it('a word corrected only once is not suggested, and silence is never suggested', async () => {
-    const { device, engine, progress } = setup({ sessionLengthMs: 3_600_000 });
+    const { device, engine, progress } = setup({ lessons: B_D_K_LESSONS, sessionLengthMs: 3_600_000 });
     engine.play();
     await correctMishearing(device, engine, 'D', 'meal');
     for (let i = 0; i < 2; i++) {
       await trialFor(device, 'K');
-      await device.clock.advance(engine.getView().timeLimitMs); // nothing heard
+      await device.clock.advance(ANSWER_LIMIT_MS); // nothing heard
       engine.iWasRight();
     }
     expect(progress.aliasSuggestions()).toEqual([]);
   });
 
   it('a word corrected to two different characters once each is not suggested', async () => {
-    const { device, engine, progress } = setup({ sessionLengthMs: 3_600_000 });
+    const { device, engine, progress } = setup({ lessons: B_D_K_LESSONS, sessionLengthMs: 3_600_000 });
     engine.play();
     await correctMishearing(device, engine, 'D', 'meal');
     await correctMishearing(device, engine, 'K', 'meal');
@@ -2140,7 +2488,7 @@ describe('session engine: mishearing list', () => {
 
   it("a word that is another character's answer or alias is never suggested", async () => {
     const saved = {
-      version: 1,
+      version: 2,
       iWasRightLog: [
         ...[1, 2, 3].map((atMs) => ({ heard: 'Zulu', character: 'V', atMs })), // V heard as Z
         ...[4, 5].map((atMs) => ({ heard: 'sticks', character: 'S', atMs })), // built-in alias of 6
@@ -2152,7 +2500,7 @@ describe('session engine: mishearing list', () => {
   });
 
   it('Add: the alias is accepted from the next trial and the suggestion goes away', async () => {
-    const { device, engine, progress } = setup({ sessionLengthMs: 3_600_000 });
+    const { device, engine, progress } = setup({ lessons: B_D_K_LESSONS, sessionLengthMs: 3_600_000 });
     engine.play();
     await correctMishearing(device, engine, 'D', 'meal');
     await correctMishearing(device, engine, 'D', 'meal');
@@ -2180,7 +2528,7 @@ describe('session engine: mishearing list', () => {
   });
 
   it('Remove a built-in alias: it is no longer accepted, and only the removal is saved', async () => {
-    const { device, engine, progress } = setup({ groups: ['numbers'], sessionLengthMs: 3_600_000 });
+    const { device, engine, progress } = setup({ lessons: ['BC2.6'], sessionLengthMs: 3_600_000 });
     progress.removeAlias('6', 'sticks');
     expect(progress.aliasList().find((c) => c.character === '6')).toBeUndefined();
     expect(device.storage.doc).toMatchObject({ aliases: { added: {}, removed: { '6': ['sticks'] } } });
@@ -2188,25 +2536,25 @@ describe('session engine: mishearing list', () => {
     engine.play();
     await trialFor(device, '6');
     device.recognizer.emit(index++, 'sticks');
-    await device.clock.advance(engine.getView().timeLimitMs);
+    await device.clock.advance(ANSWER_LIMIT_MS);
     expect(engine.getView().answer).toMatchObject({ character: '6', correct: false });
   });
 
   it('Remove an added alias: it is no longer accepted', async () => {
-    const saved = { version: 1, aliases: { added: { D: ['meal'] }, removed: {} } };
+    const saved = { version: 2, aliases: { added: { D: ['meal'] }, removed: {} } };
     const device = createFakeDevice({ saved });
-    const { engine, progress } = createCore({ device, settings: { sessionLengthMs: 3_600_000 } });
+    const { engine, progress } = createCore({ device, settings: { lessons: B_D_K_LESSONS, sessionLengthMs: 3_600_000 } });
     progress.removeAlias('D', 'meal');
     expect(device.storage.doc).toMatchObject({ aliases: { added: {}, removed: {} } });
     engine.play();
     await trialFor(device, 'D');
     device.recognizer.emit(index++, 'meal');
-    await device.clock.advance(engine.getView().timeLimitMs);
+    await device.clock.advance(ANSWER_LIMIT_MS);
     expect(engine.getView().answer).toMatchObject({ character: 'D', correct: false });
   });
 
   it('a removal during a session applies from the next trial', async () => {
-    const { device, engine, progress } = setup({ groups: ['numbers'], sessionLengthMs: 3_600_000 });
+    const { device, engine, progress } = setup({ lessons: ['BC2.6'], sessionLengthMs: 3_600_000 });
     engine.play();
     await trialFor(device, '6');
     progress.removeAlias('6', 'sticks');
@@ -2226,14 +2574,149 @@ describe('session engine: mishearing list', () => {
 
   it("a built-in alias shipped in a later update shows up without undoing the learner's removals", () => {
     const device = createFakeDevice();
-    createProgress({ storage: device.storage, builtInAliases: { '5': ['fist', 'ice'] } }).removeAlias('5', 'ice');
+    createProgress({ ...device, builtInAliases: { '5': ['fist', 'ice'] } }).removeAlias('5', 'ice');
 
     const updated = createProgress({
-      storage: createFakeDevice({ saved: device.storage.doc }).storage,
+      ...createFakeDevice({ saved: device.storage.doc }),
       builtInAliases: { '5': ['fist', 'ice', 'fifes'] },
     });
     expect(updated.aliasList()).toEqual([
       { character: '5', aliases: [{ word: 'fist', builtIn: true }, { word: 'fifes', builtIn: true }] },
     ]);
+  });
+});
+
+describe('session engine: prosigns', () => {
+  const PROSIGN_NAMES: Record<string, string> = {
+    '<AR>': 'end of message', '<SK>': 'end of contact', '<BT>': 'new paragraph', '<BK>': 'break',
+  };
+
+  it('with BC2.5 on, its prosigns are played and accepted by name', async () => {
+    const { device, engine } = setup({ lessons: ['BC2.5'], sessionLengthMs: 3_600_000 });
+    engine.play();
+    const seen = new Set<string>();
+    for (let i = 0; i < 12; i++) {
+      const ch = await nextTrial(device);
+      expect(Object.keys(PROSIGN_NAMES)).toContain(ch);
+      seen.add(ch);
+      device.recognizer.emit(i, `uh ${PROSIGN_NAMES[ch]}`);
+      expect(engine.getView()).toMatchObject({ phase: 'feedback', answer: { character: ch, correct: true } });
+      await device.audio.finish(); // chime
+    }
+    expect(seen.size).toBeGreaterThan(1);
+  });
+
+  it('a miss on a prosign plays its spoken answer', async () => {
+    const { device, engine } = setup({ lessons: ['BC2.5', 'BC2.8'], sessionLengthMs: 3_600_000 });
+    engine.play();
+    for (const [i, target] of Object.keys(PROSIGN_NAMES).entries()) {
+      await trialFor(device, target);
+      device.recognizer.emit(500 + i, 'Alfa Romeo'); // names A: a miss
+      expect(engine.getView().answer).toMatchObject({ character: target, correct: false });
+      expect(device.audio.playing).toEqual({ kind: 'spoken-answer', ch: target });
+      await device.audio.finish();
+    }
+  });
+
+  it('a missed prosign can be overturned by saying "right"', async () => {
+    const { device, engine } = setup({ lessons: ['BC2.5'] });
+    engine.play();
+    const ch = await nextTrial(device);
+    device.recognizer.emit(0, 'end of transmission');
+    device.recognizer.emit(0, 'end of transmission', { final: true });
+    await device.clock.advance(10_000); // times out: a miss
+    expect(engine.getView().answer).toMatchObject({ character: ch, correct: false });
+    await device.audio.finish(); // spoken answer
+    device.recognizer.emit(1, 'I was right');
+    expect(engine.getView().answer).toMatchObject({ character: ch, correct: true });
+    expect(device.storage.doc).toMatchObject({ iWasRightLog: [{ heard: 'end of transmission', character: ch }] });
+  });
+});
+
+describe('session engine: Carousel lessons', () => {
+  const SAID: Record<string, string> = {
+    '<AR>': 'end of message', '<SK>': 'end of contact', '<BT>': 'new paragraph', '<BK>': 'break',
+  };
+
+  /** Characters played over `n` trials, every one answered correctly. */
+  async function playedOver(device: FakeDevice, n: number): Promise<Set<string>> {
+    const played = new Set<string>();
+    for (let i = 0; i < n; i++) {
+      const ch = await nextTrial(device);
+      played.add(ch);
+      device.recognizer.emit(3000 + i, SAID[ch] ?? ch);
+      await device.audio.finish(); // chime
+    }
+    return played;
+  }
+
+  it('a new install plays only R, E and A (BC1.1)', async () => {
+    const { device, engine, progress } = setup({ sessionLengthMs: 3_600_000 });
+    expect(progress.getSettings().lessons).toEqual(['BC1.1']);
+    engine.play();
+    expect([...(await playedOver(device, 40))].sort()).toEqual(['A', 'E', 'R']);
+  });
+
+  it('plays only the characters of the lessons that are on', async () => {
+    const { device, engine } = setup({ lessons: ['BC1.4', 'BC2.5'], sessionLengthMs: 3_600_000 });
+    engine.play();
+    expect([...(await playedOver(device, 80))].sort()).toEqual(['<AR>', '<BT>', '<SK>', 'C', 'D', 'L']);
+  });
+
+  it('a lesson change applies from the next session, and is saved', async () => {
+    const { device, engine, progress } = setup({ sessionLengthMs: 3_600_000 });
+    engine.play();
+    await untilTone(device);
+    expect(progress.changeSettings({ lessons: ['BC2.9'] })).toMatchObject({ lessons: ['BC2.9'] });
+    await device.audio.finish();
+    device.recognizer.emit(2999, device.audio.lastCharacter!);
+    expect([...(await playedOver(device, 20))].every((ch) => 'REA'.includes(ch))).toBe(true);
+
+    engine.stop();
+    engine.closeSummary();
+    engine.play();
+    expect([...(await playedOver(device, 20))].sort()).toEqual(['0', '4']);
+    expect(savedProgress(device.storage.doc).getSettings().lessons).toEqual(['BC2.9']);
+  });
+
+  it('the last lesson that is on cannot be turned off', () => {
+    const { device, progress } = setup();
+    expect(progress.canTurnOffLesson(progress.getSettings(), 'BC1.1')).toBe(false);
+    expect(progress.changeSettings({ lessons: [] })).toMatchObject({ lessons: ['BC1.1'] });
+
+    const two = progress.changeSettings({ lessons: ['BC1.1', 'BC2.3'] });
+    expect(progress.canTurnOffLesson(two, 'BC1.1')).toBe(true);
+    expect(progress.canTurnOffLesson(two, 'BC2.3')).toBe(true);
+    const one = progress.changeSettings({ lessons: ['BC2.3'] });
+    expect(progress.canTurnOffLesson(one, 'BC2.3')).toBe(false);
+    expect(progress.changeSettings({ lessons: [] })).toMatchObject({ lessons: ['BC2.3'] });
+    expect(savedProgress(device.storage.doc).getSettings().lessons).toEqual(['BC2.3']);
+  });
+
+  it('drops unknown lesson ids in a settings change, and keeps the lessons in course order', () => {
+    const { progress } = setup();
+    expect(progress.changeSettings({ lessons: ['BC2.2', 'BC9.9', 'letters', 'BC1.3'] })).toMatchObject({ lessons: ['BC1.3', 'BC2.2'] });
+    expect(progress.changeSettings({ lessons: ['BC3.1'] })).toMatchObject({ lessons: ['BC1.3', 'BC2.2'] });
+  });
+
+  it('the character report is in table order and says whether each character\'s lesson is on', () => {
+    const { progress } = setup();
+    progress.changeSettings({ lessons: ['BC2.2', 'BC2.8'] });
+    const report = progress.characterStats();
+    expect(report.map((r) => r.character).join(' ')).toBe(
+      'A B C D E F G H I J K L M N O P Q R S T U V W X Y Z 0 1 2 3 4 5 6 7 8 9 . , / ? <AR> <SK> <BT> <BK>',
+    );
+    expect(report.filter((r) => r.lessonOn).map((r) => r.character)).toEqual(['2', '5', '8', '9', ',', '<BK>']);
+  });
+
+  it('characters in lessons that are off keep their stats', async () => {
+    const { device, engine, progress } = setup();
+    engine.play();
+    const ch = await nextTrial(device);
+    device.recognizer.emit(0, ch);
+    engine.stop();
+    engine.closeSummary();
+    progress.changeSettings({ lessons: ['BC2.9'] });
+    expect(progress.characterStats().find((r) => r.character === ch)).toMatchObject({ tried: true, accuracy: 1, lessonOn: false });
   });
 });

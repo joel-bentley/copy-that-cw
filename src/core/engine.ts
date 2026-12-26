@@ -1,19 +1,20 @@
 // The session engine: the drill loop and trial state machine, built against the device port.
 // Pure: no browser or React imports. The UI renders `getView()` and sends commands.
 import type { Device, MicError, RecognitionResult, RecognizerError, TimerId, Unsubscribe } from './device';
-import { GROUPS, type AliasList, type Group } from './forms';
+import type { AliasList } from './forms';
+import { DEFAULT_LESSONS, lessonCharacters } from './lessons';
 import { matchAnswer, saysRight } from './matcher';
 import { createProgress, type Progress } from './progress';
-import { loadSavedState, updateSavedState } from './savedState';
+import { addSessionSummary, loadSavedState, updateSavedState, type Outcome, type TtrReadouts } from './savedState';
 import { createScheduler } from './scheduler';
-import { amendLastOutcome, recordOutcome, strength, weakestCharacters } from './stats';
-import { nextTimeLimit } from './timeLimit';
+import { amendLastOutcome, ANSWER_LIMIT_MS, recordOutcome, strength, ttrReadouts, weakestCharacters } from './stats';
 import { TranscriptTracker } from './transcript';
 
 export interface EngineSettings {
   wpm: number;
   toneHz: number;
-  groups: Group[];
+  /** Carousel lesson ids that are on: their characters are played. */
+  lessons: readonly string[];
   /** Session length on the session clock (paused time doesn't count). */
   sessionLengthMs: number;
 }
@@ -21,10 +22,12 @@ export interface EngineSettings {
 export const DEFAULT_SETTINGS: EngineSettings = {
   wpm: 30,
   toneHz: 700,
-  groups: ['letters'],
+  lessons: DEFAULT_LESSONS,
   sessionLengthMs: 5 * 60_000,
 };
 
+// The answer limit (the CRT sweep runs over it) is the core's 2 s TTR mark; re-exported for callers of the engine.
+export { ANSWER_LIMIT_MS };
 /** The Ready pause ("Ready…") before the first character and after each resume, once the devices are ready. */
 export const READY_MS = 1000;
 /** After a voice onset within the limit, how long the recognizer has to report a word naming a character. */
@@ -58,12 +61,11 @@ export type Phase = 'idle' | 'starting' | 'ready' | 'playing' | 'listening' | 'f
 /** Phases in which the session is running: devices on; the clock counts from 'ready' on. */
 const RUNNING: readonly Phase[] = ['starting', 'ready', 'playing', 'listening', 'feedback'];
 
-export interface Summary {
+/** The session's readouts; the TTR ones are over this session's correct answers. */
+export interface Summary extends TtrReadouts {
   correct: number;
   total: number;
-  startTimeLimitMs: number;
-  endTimeLimitMs: number;
-  /** Up to 3 weakest tried characters among the enabled groups, weakest first. */
+  /** Up to 3 weakest tried characters among the lessons that are on, weakest first. */
   weakest: string[];
 }
 
@@ -80,12 +82,11 @@ export interface ViewState {
   phase: Phase;
   /** Set when the session stopped (or never started) because of a device problem; cleared by play(). */
   problem: Problem | null;
-  timeLimitMs: number;
   /** The played character and whether it was answered correctly; set only once the trial is answered. */
   answer: Answer | null;
   /** Set in the 'summary' phase. */
   summary: Summary | null;
-  /** Set while listening for an answer: the timer bar empties over the trial's limit. */
+  /** Set while listening for an answer: the timer bar empties over the answer limit. */
   timerBar: TimerBar | null;
   /**
    * True during a miss's overturn window: from the miss until the next trial starts. The "I was
@@ -98,7 +99,7 @@ export interface ViewState {
 export interface TimerBar {
   /** Changes every trial, so the UI starts a fresh bar. */
   trial: number;
-  /** How long the bar takes to empty: the trial's time limit. */
+  /** How long the bar takes to empty: the answer limit. */
   durationMs: number;
 }
 
@@ -106,10 +107,10 @@ export interface Answer {
   character: string;
   correct: boolean;
   /**
-   * Correct answers only: ms from the tone ending to voice onset. If the mic caught no onset,
-   * falls back to the time the recognizer reported the word. Null for a miss.
+   * Time to recognize: ms from the tone ending to voice onset, for a correct answer. Null for a
+   * miss, and for a correct answer timed by recognition (the mic caught no onset).
    */
-  responseMs: number | null;
+  ttrMs: number | null;
 }
 
 export interface SessionEngine {
@@ -127,8 +128,8 @@ export interface SessionEngine {
   /** Leave the summary for Home. */
   closeSummary(): void;
   /**
-   * Overturn the last miss (only while `iWasRightAvailable`): it becomes correct and its limit change
-   * is undone. On the summary, the summary's score and end limit update. Saying "right" during the
+   * Overturn the last miss (only while `iWasRightAvailable`): it becomes correct. On the summary,
+   * the summary's score updates. Saying "right" during the
    * window does the same, and plays the chime.
    */
   iWasRight(): void;
@@ -150,7 +151,7 @@ const isMicRefused = (e: unknown) =>
 export function createSessionEngine({
   device,
   settings: partial,
-  progress = createProgress({ storage: device.storage }),
+  progress = createProgress({ storage: device.storage, clock: device.clock }),
 }: EngineOptions): SessionEngine {
   // Read from the saved settings at the start of each session; `partial` (tests) overrides them.
   let settings: EngineSettings = currentSettings();
@@ -165,7 +166,7 @@ export function createSessionEngine({
       ...DEFAULT_SETTINGS,
       wpm: saved.wpm,
       toneHz: saved.toneHz,
-      groups: saved.groups,
+      lessons: saved.lessons,
       sessionLengthMs: saved.sessionMinutes * 60_000,
       ...partial,
     };
@@ -174,7 +175,6 @@ export function createSessionEngine({
   let view: ViewState = {
     phase: 'idle',
     problem: null,
-    timeLimitMs: loadSavedState(device.storage).timeLimitMs,
     answer: null,
     summary: null,
     timerBar: null,
@@ -189,7 +189,8 @@ export function createSessionEngine({
   let runningSinceMs: number | null = null;
   let correctCount = 0;
   let totalCount = 0;
-  let startTimeLimitMs = view.timeLimitMs;
+  let sessionTtrs: number[] = []; // TTRs of this session's correct answers that have one
+  let sessionStartMs = 0; // wall-clock time of Play from Home: identifies the session's saved summary
   let timer: TimerId | null = null;
   let target: string | null = null; // the character being listened for
   let aliases: AliasList = {}; // the active list, re-read from the saved state each trial
@@ -197,8 +198,8 @@ export function createSessionEngine({
   let onsetMs: number | null = null; // the latest voice onset in the current trial within the limit
   let unsubscribe: Unsubscribe[] = [];
   // The miss that "I was right" (button or "right") can overturn, while its window is open.
-  let overturnable: { character: string; limitBeforeMs: number; heard: string; missMs: number } | null = null;
-  let iWasRightTimer: TimerId | null = null; // the window's time limit on the summary
+  let overturnable: { character: string; heard: string; missMs: number } | null = null;
+  let iWasRightTimer: TimerId | null = null; // closes the overturn ("I was right") window on the summary when it times out
   // The feedback after the current trial: whether its sound (chime or spoken answer) has ended, and when.
   let feedbackSoundDone = false;
   let feedbackEndMs = 0;
@@ -215,11 +216,6 @@ export function createSessionEngine({
     recognizerErrored = false;
     recognizer.start();
   }
-
-  // A reset (from Settings, on Home) changes the time limit Home shows.
-  progress.subscribe(() => {
-    if (view.phase === 'idle') setView({ timeLimitMs: loadSavedState(device.storage).timeLimitMs });
-  });
 
   function setView(patch: Partial<ViewState>) {
     view = { ...view, ...patch };
@@ -240,11 +236,11 @@ export function createSessionEngine({
     timer = null;
   }
 
-  const enabledCharacters = (): string[] => settings.groups.flatMap((g) => GROUPS[g]);
+  const enabledCharacters = (): string[] => lessonCharacters(settings.lessons);
 
   function pickCharacter(): string {
     const { stats } = loadSavedState(device.storage);
-    return scheduler.pick(enabledCharacters(), (ch) => strength(stats[ch]));
+    return scheduler.pick(enabledCharacters(), (ch) => strength(stats[ch], device.clock.wallMs()));
   }
 
   async function startTrial() {
@@ -260,12 +256,12 @@ export function createSessionEngine({
     onsetMs = null;
     mic.watchFrom(toneEndMs);
     tracker.openTrial();
-    setView({ phase: 'listening', timerBar: { trial: ++trialNumber, durationMs: view.timeLimitMs } });
+    setView({ phase: 'listening', timerBar: { trial: ++trialNumber, durationMs: ANSWER_LIMIT_MS } });
     // The voice onset (or, without one, the word) must come within the limit.
-    schedule(view.timeLimitMs, () => void finishTrial(false));
+    schedule(ANSWER_LIMIT_MS, () => void finishTrial(false));
   }
 
-  async function finishTrial(correct: boolean) {
+  async function finishTrial(correct: boolean, said?: string) {
     const s = session;
     const ch = target!;
     target = null;
@@ -279,23 +275,21 @@ export function createSessionEngine({
     } else {
       scheduler.missed(ch);
     }
-    const responseMs = correct ? (onsetMs ?? clock.now()) - toneEndMs : null;
-    const limitBeforeMs = view.timeLimitMs;
-    const timeLimitMs = nextTimeLimit(limitBeforeMs, correct);
-    const outcome = { correct, responseMs, timeLimitMs: limitBeforeMs };
+    // Only an answer timed by voice onset has a TTR: recognition adds its own delay.
+    const ttrMs = correct && onsetMs !== null ? onsetMs - toneEndMs : null;
+    if (ttrMs !== null) sessionTtrs.push(ttrMs);
+    const outcome: Outcome = { correct, ttrMs, ...(said !== undefined && { said }), atMs: clock.wallMs() };
     updateSavedState(device.storage, (state) => ({
       ...state,
-      timeLimitMs,
       stats: recordOutcome(state.stats, ch, outcome),
     }));
     feedbackSoundDone = false;
     chimeAfterAnswer = false;
     overturnOnsetMs = null;
-    if (!correct) openOverturnWindow(ch, limitBeforeMs, heard);
+    if (!correct) openOverturnWindow(ch, heard);
     setView({
       phase: 'feedback',
-      answer: { character: ch, correct, responseMs },
-      timeLimitMs,
+      answer: { character: ch, correct, ttrMs },
       iWasRightAvailable: !correct,
     });
     if (correct) {
@@ -357,8 +351,8 @@ export function createSessionEngine({
   // `heard` is kept here only for the log: it must never reach the view.
   // The window lasts until the next trial starts; if the session ends first, it stays open on the summary
   // for I_WAS_RIGHT_MS. Closing it cancels that timer.
-  function openOverturnWindow(character: string, limitBeforeMs: number, heard: string) {
-    overturnable = { character, limitBeforeMs, heard, missMs: clock.now() };
+  function openOverturnWindow(character: string, heard: string) {
+    overturnable = { character, heard, missMs: clock.now() };
     tracker.openOverturn();
   }
 
@@ -386,23 +380,22 @@ export function createSessionEngine({
 
   function overturn() {
     if (overturnable === null) return;
-    const { character, limitBeforeMs, heard } = overturnable;
+    const { character, heard } = overturnable;
     closeIWasRightWindow();
     correctCount++;
     scheduler.unmissed(character);
-    const timeLimitMs = nextTimeLimit(limitBeforeMs, true);
     const entry = { heard, character, atMs: clock.wallMs() };
     updateSavedState(device.storage, (state) => ({
       ...state,
-      timeLimitMs,
-      // The trial's outcome becomes correct; responseMs stays null (no trusted response time).
-      stats: amendLastOutcome(state.stats, character, (o) => ({ ...o, correct: true })),
+      // The trial's outcome becomes correct, with no character said; ttrMs stays null (no trusted TTR).
+      stats: amendLastOutcome(state.stats, character, ({ said: _said, ...o }) => ({ ...o, correct: true })),
       iWasRightLog: [...state.iWasRightLog, entry],
     }));
     if (view.phase === 'summary' && view.summary) {
-      setView({ timeLimitMs, summary: { ...view.summary, ...summaryCounts(), endTimeLimitMs: timeLimitMs } });
+      saveSessionSummary();
+      setView({ summary: { ...view.summary, ...summaryCounts() } });
     } else if (view.answer) {
-      setView({ answer: { ...view.answer, correct: true }, timeLimitMs });
+      setView({ answer: { ...view.answer, correct: true } });
     }
   }
 
@@ -502,11 +495,31 @@ export function createSessionEngine({
     return {
       correct: correctCount,
       total: totalCount,
-      weakest: weakestCharacters(loadSavedState(device.storage).stats, enabledCharacters(), 3),
+      ...ttrReadouts(sessionTtrs),
+      weakest: weakestCharacters(loadSavedState(device.storage).stats, enabledCharacters(), 3, device.clock.wallMs()),
     };
   }
 
+  /** Save this session's summary, replacing the one saved earlier for it (a miss overturned on the summary). */
+  function saveSessionSummary() {
+    const summary = {
+      startMs: sessionStartMs,
+      trials: totalCount,
+      correct: correctCount,
+      ...ttrReadouts(sessionTtrs),
+      lessons: [...settings.lessons],
+      wpm: settings.wpm,
+    };
+    updateSavedState(device.storage, (state) => {
+      const last = state.sessions[state.sessions.length - 1];
+      const earlier = last?.startMs === sessionStartMs ? state.sessions.slice(0, -1) : state.sessions;
+      return { ...state, sessions: addSessionSummary(earlier, summary) };
+    });
+  }
+
+  /** The session has ended with at least one scored trial: save its summary and show it. */
   function showSummary() {
+    saveSessionSummary();
     if (overturnable !== null) {
       iWasRightTimer = clock.setTimeout(() => {
         iWasRightTimer = null;
@@ -516,7 +529,7 @@ export function createSessionEngine({
     setView({
       phase: 'summary',
       answer: null,
-      summary: { ...summaryCounts(), startTimeLimitMs, endTimeLimitMs: view.timeLimitMs },
+      summary: summaryCounts(),
     });
   }
 
@@ -540,7 +553,7 @@ export function createSessionEngine({
       }
       return;
     }
-    const limitEndMs = toneEndMs + view.timeLimitMs;
+    const limitEndMs = toneEndMs + ANSWER_LIMIT_MS;
     if (atMs > limitEndMs) return;
     onsetMs = atMs;
     cancelTimer();
@@ -597,7 +610,7 @@ export function createSessionEngine({
       }
       const match = matchAnswer(fresh, target, aliases);
       if (match.kind !== 'none') {
-        void finishTrial(match.kind === 'correct');
+        void finishTrial(match.kind === 'correct', match.kind === 'other' ? match.character : undefined);
         return;
       }
     }
@@ -609,7 +622,8 @@ export function createSessionEngine({
         elapsedBeforeMs = 0;
         correctCount = 0;
         totalCount = 0;
-        startTimeLimitMs = view.timeLimitMs;
+        sessionTtrs = [];
+        sessionStartMs = clock.wallMs();
         settings = currentSettings();
         scheduler.reset();
         run();

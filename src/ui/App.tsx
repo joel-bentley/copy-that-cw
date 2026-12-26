@@ -1,15 +1,20 @@
 import { useState, useSyncExternalStore } from 'react';
 import type { Core } from '../core/app';
 import type { Problem, SessionEngine, Summary, ViewState } from '../core/engine';
-import type { Group } from '../core/forms';
+import { LESSON_BLOCKS, LESSONS, type Lesson } from '../core/lessons';
 import { morseCode } from '../core/morse';
-import type { Progress } from '../core/progress';
+import type { CharacterProgress, Progress, TrendPoint } from '../core/progress';
 import { SETTING_RANGES, type SavedSettings } from '../core/savedState';
 import type { CharacterReport } from '../core/stats';
+import { displayCharacter, isProsign } from './display';
+import { Confusions } from './Confusions';
+import { SessionTrend } from './SessionTrend';
+import { percentOrDash, seconds, secondsOrDash } from './format';
+import { TTR_MARKS, TTR_SCALE_MS } from './ttrScale';
+import type { Confusion } from '../core/confusions';
 
 // The "phosphor scope" look: a dark instrument panel with a round CRT screen as the centrepiece.
 
-const seconds = (ms: number) => (ms / 1000).toFixed(1) + ' s';
 
 const PROBLEM_MESSAGES: Record<Problem, string> = {
   'recognizer-stopped': 'Speech recognition stopped – check connection, then press Play',
@@ -71,7 +76,14 @@ export function App({ engine, progress }: Core) {
   const [screen, setScreen] = useState<'home' | 'stats' | 'settings'>('home');
 
   if (view.phase === 'idle' && screen === 'stats') {
-    return <StatsScreen stats={progress.characterStats()} onBack={() => setScreen('home')} />;
+    return (
+      <StatsScreen
+        stats={progress.characterStats()}
+        confusions={progress.confusions()}
+        trend={progress.sessionTrend()}
+        onBack={() => setScreen('home')}
+      />
+    );
   }
   if (view.phase === 'idle' && screen === 'settings') {
     return <SettingsScreen progress={progress} onBack={() => setScreen('home')} />;
@@ -82,7 +94,7 @@ export function App({ engine, progress }: Core) {
       <main className="page home">
         <Readouts
           items={[
-            ['LIMIT', seconds(view.timeLimitMs)],
+            ['MEDIAN TTR', secondsOrDash(progress.recentMedianTtrMs())],
             ['WPM', String(settings.wpm)],
             ['TONE', String(settings.toneHz)],
           ]}
@@ -142,7 +154,6 @@ function Session({ view, engine }: { view: ViewState; engine: SessionEngine }) {
     <main className="page session">
       <Readouts
         items={[
-          ['LIMIT', seconds(view.timeLimitMs)],
           ['TX', transmitting],
           ['RX', view.phase === 'listening'],
         ]}
@@ -150,13 +161,13 @@ function Session({ view, engine }: { view: ViewState; engine: SessionEngine }) {
       <ProblemMessage problem={view.problem} />
       <div className={`crt ${crtState}`}>
         <div className="graticule" />
-        {/* Sweeps round the screen's edge over the time limit (a CSS animation, restarted each trial). */}
+        {/* Sweeps round the screen's edge over the 2 s answer limit (a CSS animation, restarted each trial). */}
         {view.timerBar && (
           <div key={view.timerBar.trial} className="sweep" style={{ animationDuration: `${view.timerBar.durationMs}ms` }} />
         )}
         {answer ? (
           <div className="answer" key={`${answer.character} ${answer.correct}`}>
-            <span>{answer.character}</span>
+            <span className={isProsign(answer.character) ? 'prosign' : undefined}>{displayCharacter(answer.character)}</span>
             <Trace code={morseCode(answer.character)} className="trace" />
           </div>
         ) : (
@@ -201,8 +212,9 @@ function SummaryScreen({ view, summary, engine }: { view: ViewState; summary: Su
   const lines = [
     '> SESSION COMPLETE',
     `> COPIED ........ ${summary.correct}/${summary.total}  (${percent}%)`,
-    `> LIMIT ......... ${seconds(summary.startTimeLimitMs)} → ${seconds(summary.endTimeLimitMs)}`,
-    ...(summary.weakest.length > 0 ? [`> WEAKEST ....... ${summary.weakest.join('  ')}`] : []),
+    `> MEDIAN TTR .... ${secondsOrDash(summary.medianTtrMs)}`,
+    `> INSTANT ....... ${summary.percentInstant === null ? '—' : `${Math.round(summary.percentInstant)}%`}`,
+    ...(summary.weakest.length > 0 ? [`> WEAKEST ....... ${summary.weakest.map(displayCharacter).join('  ')}`] : []),
   ];
   return (
     <main className="page summary">
@@ -226,23 +238,34 @@ function SummaryScreen({ view, summary, engine }: { view: ViewState; summary: Su
   );
 }
 
-const percentOrDash = (x: number | null) => (x === null ? '—' : `${Math.round(x * 100)}%`);
-
-/** A matrix of characters lit by strength; tapping one shows its details in the panel above. */
-function StatsScreen({ stats, onBack }: { stats: CharacterReport[]; onBack: () => void }) {
+/**
+ * A matrix of characters lit by strength, in table order; characters in lessons that are off are
+ * dimmed but can still be tapped. Tapping one shows its details in the panel above.
+ */
+function StatsScreen({
+  stats,
+  confusions,
+  trend,
+  onBack,
+}: {
+  stats: CharacterProgress[];
+  confusions: Confusion[];
+  trend: TrendPoint[];
+  onBack: () => void;
+}) {
   const [selected, setSelected] = useState(() => stats.find((s) => s.tried)?.character ?? stats[0].character);
   const s = stats.find((x) => x.character === selected)!;
   return (
     <main className="page stats">
       <h1 className="visually-hidden">Stats</h1>
       <section className="inspect" aria-live="polite">
-        <span className="inspect-char">{s.character}</span>
+        <span className={isProsign(s.character) ? 'inspect-char prosign' : 'inspect-char'}>{displayCharacter(s.character)}</span>
         <Trace code={morseCode(s.character)} className="trace small" />
         <Readouts
           items={[
             ['ACCURACY', percentOrDash(s.accuracy)],
-            ['AVG TIME', s.averageResponseMs === null ? '—' : seconds(s.averageResponseMs)],
-            ['STRENGTH', percentOrDash(s.strength)],
+            ['MEDIAN TTR', secondsOrDash(s.medianTtrMs)],
+            ['STRENGTH', percentOrDash(s.tried ? s.strength : null)],
           ]}
         />
       </section>
@@ -250,17 +273,20 @@ function StatsScreen({ stats, onBack }: { stats: CharacterReport[]; onBack: () =
         {stats.map((x) => (
           <li key={x.character}>
             <button
-              className={x.tried ? '' : 'untried'}
+              className={[x.tried ? '' : 'untried', x.lessonOn ? '' : 'off'].join(' ').trim() || undefined}
               aria-pressed={x.character === selected}
-              style={{ ['--strength' as string]: x.strength ?? 0 }}
+              style={{ ['--strength' as string]: x.strength }}
               onClick={() => setSelected(x.character)}
             >
-              {x.character}
+              {displayCharacter(x.character)}
             </button>
           </li>
         ))}
       </ul>
       <p className="legend">BRIGHTER = STRONGER · TAP A CHARACTER</p>
+      <TtrChart stats={stats} />
+      <Confusions confusions={confusions} />
+      <SessionTrend trend={trend} />
       <button className="btn" onClick={onBack}>
         ◀ BACK
       </button>
@@ -268,13 +294,55 @@ function StatsScreen({ stats, onBack }: { stats: CharacterReport[]; onBack: () =
   );
 }
 
-const GROUP_LABELS: Record<Group, string> = { letters: 'LETTERS', numbers: 'NUMBERS', symbols: 'SYMBOLS' };
+const ttrPercent = (ms: number) => `${(Math.min(ms, TTR_SCALE_MS) / TTR_SCALE_MS) * 100}%`;
+
+/** Each character's median TTR as a bar, against lines at the instant mark and the answer limit. */
+function TtrChart({ stats }: { stats: CharacterReport[] }) {
+  const timed = stats.filter((x) => x.medianTtrMs !== null);
+  return (
+    <section className="panel-section ttr-chart">
+      <h2>MEDIAN TTR</h2>
+      {timed.length === 0 ? (
+        <p className="note">No timed answers yet.</p>
+      ) : (
+        <div className="ttr-plot">
+          <div className="ttr-overlay" aria-hidden="true">
+            <span className="ttr-line" style={{ left: ttrPercent(TTR_MARKS.instant.ms) }} />
+            <span className="ttr-line limit" style={{ left: ttrPercent(TTR_MARKS.limit.ms) }} />
+          </div>
+          <ul>
+            {timed.map((x) => (
+              <li key={x.character} aria-label={`${displayCharacter(x.character)}: ${seconds(x.medianTtrMs!)}`}>
+                <span className="ttr-char">{displayCharacter(x.character)}</span>
+                <span className="ttr-track">
+                  <span
+                    className={'ttr-bar' + (x.medianTtrMs! <= TTR_MARKS.instant.ms ? ' instant' : '')}
+                    style={{ width: ttrPercent(x.medianTtrMs!) }}
+                  />
+                </span>
+              </li>
+            ))}
+          </ul>
+          <div className="ttr-axis" aria-hidden="true">
+            <span style={{ left: ttrPercent(TTR_MARKS.instant.ms) }}>{TTR_MARKS.instant.label}</span>
+            <span style={{ left: ttrPercent(TTR_MARKS.limit.ms) }}>{TTR_MARKS.limit.label}</span>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** A lesson's toggle label: "BC1.4 · L C D", prosigns with their overbar. */
+const lessonLabel = (l: Lesson) => `${l.id} · ${l.characters.map(displayCharacter).join(' ')}`;
+/** The lessons grouped by Carousel block, in course order. */
+const LESSONS_BY_BLOCK = LESSON_BLOCKS.map((block) => ({ block, lessons: LESSONS.filter((l) => l.block === block) }));
 
 function SettingsScreen({ progress, onBack }: { progress: Progress; onBack: () => void }) {
   const [settings, setSettings] = useState<SavedSettings>(() => progress.getSettings());
   const change = (c: Partial<SavedSettings>) => setSettings(progress.changeSettings(c));
-  const toggleGroup = (g: Group, on: boolean) =>
-    change({ groups: on ? [...settings.groups, g] : settings.groups.filter((x) => x !== g) });
+  const toggleLesson = (id: string, on: boolean) =>
+    change({ lessons: on ? [...settings.lessons, id] : settings.lessons.filter((x) => x !== id) });
   const [revision, setRevision] = useState(0);
 
   return (
@@ -304,26 +372,32 @@ function SettingsScreen({ progress, onBack }: { progress: Progress; onBack: () =
           onChange={(sessionMinutes) => change({ sessionMinutes })}
         />
       </section>
-      <fieldset className="groups">
-        <legend className="visually-hidden">Characters</legend>
-        {(Object.keys(GROUP_LABELS) as Group[]).map((g) => {
-          const on = settings.groups.includes(g);
-          const locked = on && !progress.canTurnOffGroup(settings, g);
-          return (
-            <button
-              key={g}
-              role="switch"
-              aria-checked={on}
-              className="group-toggle"
-              disabled={locked}
-              onClick={() => toggleGroup(g, !on)}
-            >
-              <i className={on ? 'lamp on' : 'lamp'} />
-              {GROUP_LABELS[g]}
-            </button>
-          );
-        })}
-      </fieldset>
+      <section className="panel-section lessons">
+        <h2>LICW BEGINNERS' CAROUSEL</h2>
+        {LESSONS_BY_BLOCK.map(({ block, lessons }) => (
+          <fieldset key={block} className="lesson-block">
+            <legend className="visually-hidden">{block}</legend>
+            {lessons.map((l) => {
+              const on = settings.lessons.includes(l.id);
+              const locked = on && !progress.canTurnOffLesson(settings, l.id);
+              return (
+                <button
+                  key={l.id}
+                  role="switch"
+                  aria-checked={on}
+                  className="lesson-toggle"
+                  disabled={locked}
+                  onClick={() => toggleLesson(l.id, !on)}
+                >
+                  <i className={on ? 'lamp on' : 'lamp'} />
+                  {lessonLabel(l)}
+                </button>
+              );
+            })}
+          </fieldset>
+        ))}
+        <p className="note">Changes apply from the next session.</p>
+      </section>
 
       <MishearingList key={revision} progress={progress} />
 
@@ -362,7 +436,7 @@ function MishearingList({ progress }: { progress: Progress }) {
           {suggestions.map((s) => (
             <li key={`${s.character} ${s.word}`}>
               <span>
-                “{s.word}” → {s.character}, corrected {s.count} times
+                “{s.word}” → {displayCharacter(s.character)}, corrected {s.count} times
               </span>
               <button className="btn small amber" onClick={() => act(() => progress.addAlias(s.character, s.word))}>
                 + ADD
@@ -377,14 +451,14 @@ function MishearingList({ progress }: { progress: Progress }) {
         <dl className="alias-list">
           {list.map(({ character, aliases }) => (
             <div key={character} className="alias-row">
-              <dt>{character}</dt>
+              <dt>{displayCharacter(character)}</dt>
               <dd>
                 {aliases.map(({ word }) => (
                   <span key={word} className="alias">
                     {word}
                     <button
                       className="alias-remove"
-                      aria-label={`Remove “${word}” for ${character}`}
+                      aria-label={`Remove “${word}” for ${displayCharacter(character)}`}
                       onClick={() => act(() => progress.removeAlias(character, word))}
                     >
                       ✕
@@ -432,7 +506,7 @@ function ResetProgress({ onReset }: { onReset: () => void }) {
   if (state === 'confirming') {
     return (
       <div className="reset-confirm" role="alertdialog" aria-label="Reset progress">
-        <p>Clear all character stats, the time limit and the “I was right” log? Settings and aliases are kept.</p>
+        <p>Clear all character stats and the “I was right” log? Settings and aliases are kept.</p>
         <button
           className="btn danger solid"
           onClick={() => {
