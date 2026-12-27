@@ -2,7 +2,6 @@ import { useState, useSyncExternalStore } from 'react';
 import type { Core } from '../core/app';
 import type { Problem, SessionEngine, Summary, ViewState } from '../core/engine';
 import { LESSON_BLOCKS, LESSONS, type Lesson } from '../core/lessons';
-import { morseCode } from '../core/morse';
 import type { CharacterProgress, Progress, TrendPoint } from '../core/progress';
 import { SETTING_RANGES, type SavedSettings } from '../core/savedState';
 import type { CharacterReport } from '../core/stats';
@@ -46,27 +45,11 @@ function Readouts({ items }: { items: [label: string, value: string | boolean][]
   );
 }
 
-/**
- * A character's keying waveform: dit = 1 unit on, dah = 3, 1 unit off between elements; with no
- * code, a flat line. Only ever drawn after the answer: during the tone it would give the answer away.
- */
-function Trace({ code, className }: { code: string | null; className: string }) {
-  let d = 'M0 22 H100';
-  if (code) {
-    const u = 100 / (code.split('').reduce((n, s) => n + (s === '.' ? 1 : 3) + 1, 0) + 2);
-    let x = u * 1.5;
-    d = `M0 22 H${x}`;
-    for (const s of code) {
-      const w = (s === '.' ? 1 : 3) * u;
-      d += ` V8 H${x + w} V22`;
-      x += w + u;
-      d += ` H${x}`;
-    }
-    d += ' H100';
-  }
+/** The CRT's idle baseline: a flat line that never forms a character (Morse is only ever heard). */
+function Baseline() {
   return (
-    <svg className={className} viewBox="0 0 100 30" preserveAspectRatio="none" aria-hidden="true">
-      <path d={d} />
+    <svg className="baseline" viewBox="0 0 100 30" preserveAspectRatio="none" aria-hidden="true">
+      <path d="M0 22 H100" />
     </svg>
   );
 }
@@ -81,6 +64,7 @@ export function App({ engine, progress }: Core) {
         stats={progress.characterStats()}
         confusions={progress.confusions()}
         trend={progress.sessionTrend()}
+        onPlayCharacter={(ch) => engine.previewCharacter(ch)}
         onBack={() => setScreen('home')}
       />
     );
@@ -101,7 +85,7 @@ export function App({ engine, progress }: Core) {
         />
         <div className="crt">
           <div className="graticule" />
-          <Trace code={null} className="trace idle" />
+          <Baseline />
           <div className="crt-text">
             <h1>COPY THAT</h1>
             <p>ICR TRAINER</p>
@@ -168,7 +152,6 @@ function Session({ view, engine }: { view: ViewState; engine: SessionEngine }) {
         {answer ? (
           <div className="answer" key={`${answer.character} ${answer.correct}`}>
             <span className={isProsign(answer.character) ? 'prosign' : undefined}>{displayCharacter(answer.character)}</span>
-            <Trace code={morseCode(answer.character)} className="trace" />
           </div>
         ) : (
           <div className="crt-text">
@@ -240,17 +223,19 @@ function SummaryScreen({ view, summary, engine }: { view: ViewState; summary: Su
 
 /**
  * A matrix of characters lit by strength, in table order; characters in lessons that are off are
- * dimmed but can still be tapped. Tapping one shows its details in the panel above.
+ * dimmed but can still be tapped. Tapping one shows its details in the panel above, where Play sounds it.
  */
 function StatsScreen({
   stats,
   confusions,
   trend,
+  onPlayCharacter,
   onBack,
 }: {
   stats: CharacterProgress[];
   confusions: Confusion[];
   trend: TrendPoint[];
+  onPlayCharacter: (ch: string) => void;
   onBack: () => void;
 }) {
   const [selected, setSelected] = useState(() => stats.find((s) => s.tried)?.character ?? stats[0].character);
@@ -260,7 +245,13 @@ function StatsScreen({
       <h1 className="visually-hidden">Stats</h1>
       <section className="inspect" aria-live="polite">
         <span className={isProsign(s.character) ? 'inspect-char prosign' : 'inspect-char'}>{displayCharacter(s.character)}</span>
-        <Trace code={morseCode(s.character)} className="trace small" />
+        <button
+          className="btn small"
+          aria-label={`Play ${displayCharacter(s.character)}`}
+          onClick={() => onPlayCharacter(s.character)}
+        >
+          ▶ PLAY
+        </button>
         <Readouts
           items={[
             ['ACCURACY', percentOrDash(s.accuracy)],

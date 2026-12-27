@@ -2,6 +2,8 @@
 
 A personal app for learning **Instant Character Recognition (ICR)** of Morse code: knowing each character from its sound straight away, without counting dits and dahs. It plays one character, you say what it was, and it tells you whether you were right. Built for a small number of users (the author and a few friends). Keeping it simple is a requirement: few settings and no accounts.
 
+**Morse is only ever heard.** The app never shows a character as dits and dahs (no traces, charts or dot-and-dash text). The app icon is the one exception. A visual pattern becomes a step the learner goes through before recognizing the character, and that slows ICR. Where a character needs a reference, the app plays it.
+
 ## Platform & stack
 - **Installable web app (PWA)**, mainly for **iPhone Safari (iOS 26) with Bluetooth AirPods**. Chrome on an Android tablet is a secondary target.
 - **Designed to be used with headphones**, and hands-free: every answer, and overturning a miss, can be done by voice. With speakers, each spoken answer reaches the mic and looks like the user starting to speak, so after every miss the app waits up to the grace period for "right" before the next character, and misses get slower. Speakers can't cause a false overturn, because no spoken answer sounds like "right". Revisit this if the app is shared with people who use speakers.
@@ -133,12 +135,12 @@ A prosign is shown as its letters with a bar over them (A̅R̅).
 - If the recognizer stops on its own (routine in Chrome; it didn't happen on iOS in testing), it restarts quietly. After about 3 failures in a row, the app pauses and shows a message such as "Speech recognition stopped – check connection, then press Play".
 
 ## Screens
-The look is a "phosphor scope": green phosphor on a dark instrument panel (amber for a miss or a warning), monospace text, and a round CRT screen as the centrepiece. The app icon and status-bar colour match: green dots and dashes on black.
+The look is a "phosphor scope": green phosphor on a dark instrument panel (amber for a miss or a warning), monospace text, and a round CRT screen as the centrepiece. The app icon and status-bar colour match: C in green dots and dashes on black (the one place Morse is drawn, see above).
 - **Home:** readouts for median TTR (over the recent trials of the characters in the lessons that are on), WPM and tone; the CRT with the title; Play; links to Stats and Settings.
-- **Session:** TX and RX lamps (lit while the tone plays and while listening for the answer), and a sweep round the CRT's edge as the timer. *After* the answer (never before), the character is shown large with its dots-and-dashes trace beneath it, and the screen turns green or amber. Then "I was right" and Play/Pause/Stop.
+- **Session:** TX and RX lamps (lit while the tone plays and while listening for the answer), and a sweep round the CRT's edge as the timer. *After* the answer (never before), the character is shown large and the screen turns green or amber. Between trials the CRT shows a flat baseline. Then "I was right" and Play/Pause/Stop.
 - **Summary:** a terminal-style printout: number correct out of total, the session's median TTR and % instant (correct answers with TTR ≤ 600 ms), and the 3 weakest characters. A summary of each session (date, trials, accuracy, median TTR, the lessons that were on, WPM) is saved, keeping the latest 200.
 - **Stats:**
-  - A matrix of characters lit by strength (brighter = stronger), in the order letters, numbers, symbols, prosigns. Characters in lessons that are off are dimmed. Tapping one shows its trace, accuracy, median TTR and strength in a panel above.
+  - A matrix of characters lit by strength (brighter = stronger), in the order letters, numbers, symbols, prosigns. Characters in lessons that are off are dimmed. Tapping one shows its accuracy, median TTR and strength in a panel above, with a Play button that sounds it once at the saved speed and tone (tapping again starts it over).
   - Median TTR per character, against lines at 600 ms (instant) and 2 s.
   - **Confusions:** which characters were said for which, from wrong answers. Each miss saves the character that was said, if any.
   - **Session trend:** accuracy and median TTR, one point per saved session summary.
