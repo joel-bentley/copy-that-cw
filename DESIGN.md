@@ -37,7 +37,7 @@ Before building the app, a single-page test runs on the tablet. It plays a chara
 - Letter names fail but NATO passes: go ahead, and rely on "I was right" for misses.
 - NATO fails too: switch to Expo for Android only, using `expo-speech-recognition` and `react-native-audio-api`. The core TypeScript logic carries over.
 
-## Step 0b — reaction-time test page: **not yet run**
+## Step 0b — reaction-time test page: **run on iPhone, 2026-12-27**
 The page is at `spike/reaction-test/` and live at `/reaction-test/`. It splits a measured time into the user's part and the device's part, on AirPods and on the iPhone speaker with its built-in mic. It uses the app's onset rule (`src/browser/mic.ts`) and times its beep the way the app times a tone:
 - **A, visual naming** (44 trials): a character is shown, and the user says its word. This is the human baseline.
 - **B, audio reaction** (30 trials): a beep plays, and the user says "go".
@@ -48,7 +48,31 @@ It also logs `outputLatency`, `baseLatency`, the mic settings applied and the de
 - **Device delay** is corrected by the first method that holds up: the reported delay plus a fixed input allowance (if the reported delay is within about 30 ms of the loopback), then a fixed offset for each route (if the device labels tell the routes apart), then a one-time "say go" calibration in Settings.
 - The 2 s answer limit is judged on the corrected time.
 
-Results (hardware, date, medians by condition and route, reported versus measured delay, the per-character finding): to be filled in after the run.
+Results on iPhone Safari 26.6, 2026-12-27 (no trials discarded):
+
+| | AirPods | iPhone speaker + built-in mic |
+|---|---|---|
+| A, visual naming (median) | 883 ms (44 of 44 timed) | 703 ms (44 of 44 timed) |
+| B, audio reaction (median) | 583 ms (30 of 30 timed) | 361 ms (30 of 30 timed) |
+| C, audio loopback (median) | failed: 1 of 20 detected (409 ms) | 69 ms (17 of 20 detected, 64–78 ms) |
+| Reported `outputLatency` / `baseLatency` | 10 ms / 2.7 ms | 1.8 ms / 2.7 ms |
+| Mic track label | AirPods | iPhone Microphone |
+
+An earlier speaker run of A is left out: the mic delivered silence (noise floor 0) and none of its 7 trials was timed. The speaker's A includes one likely false start (Zero, 136 ms), which doesn't change the median.
+
+**Chosen correction: a fixed offset for each route, picked from the mic track's label** (the spec's rule 2).
+
+| Route | Total delay | Output share | Input share |
+|---|---|---|---|
+| iPhone speaker + built-in mic | 70 ms | 0 ms | 70 ms |
+| AirPods | 290 ms | 40 ms | 250 ms |
+
+- **Totals.** The speaker's is median C (69 ms). C on AirPods gave no usable result, because the click played in the AirPods while the page listened through the AirPods mic. So the AirPods total uses the spec's fallback: 69 ms + (median B on AirPods − median B on the speaker) = 69 + 222 = 291 ms. The 222 ms has a 95% interval of about 190–280 ms.
+- **Shares.** A plays no sound, so the difference in A (180 ms) estimates the extra input delay on AirPods. The other 40 ms is extra output delay. This split is rough: the interval on the 180 ms is about 125–230 ms, and practice may have helped the speaker run, which came second. The speaker's own 70 ms couldn't be split and is all counted as input. TTR depends only on the total.
+- **Why not the reported delay.** It differs by only 8 ms between the routes, while the measured total differs by 222 ms. With one fixed input allowance, at least one route would be wrong by 100 ms or more.
+- **Instant mark: 900 ms** (median A on AirPods, 882.5 ms, rounded up), as the rule says. The app still uses 600 ms until the correction ships. **The mark and the corrected TTR don't match:** median A still contains the AirPods input delay, and corrected TTRs don't. The speaker run puts sight naming at about 633 ms with input delay taken off (703 − 70), or up to 703 ms if some of that 70 ms is really output delay. On corrected time the like-for-like mark would be about 650 ms (750 at most). We chose to keep 900 ms for now and may revisit it.
+- **Mic settings:** for C, iOS reported echo cancellation off on both routes. It didn't report noise suppression or automatic gain.
+- **Soft-start words:** no clear sign of late detection. On AirPods, Foxtrot, Sierra, Hotel and Whiskey were all slower than the median (894–1316 ms). On the speaker, three of the four were faster than it (583–701 ms) and Whiskey was close (726 ms). There is one trial per word on each route.
 
 ## Characters
 A–Z, 0–9, `.` `,` `/` `?` and the prosigns ‹AR› ‹SK› ‹BT› ‹BK› (44 in total): every character of the Long Island CW Club (LICW) Beginners' Carousel.
