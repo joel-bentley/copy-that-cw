@@ -1,4 +1,5 @@
-import { useState, useSyncExternalStore } from 'react';
+import { useLayoutEffect, useState, useSyncExternalStore } from 'react';
+import type { ScreenHistory } from '../browser/screenHistory';
 import type { Core } from '../core/app';
 import type { Problem, SessionEngine, Summary, ViewState } from '../core/engine';
 import { LESSON_BLOCKS, LESSONS, type Lesson } from '../core/lessons';
@@ -8,6 +9,7 @@ import type { CharacterReport } from '../core/stats';
 import { displayCharacter, isProsign } from './display';
 import { Confusions } from './Confusions';
 import { SessionTrend } from './SessionTrend';
+import { TopBar } from './TopBar';
 import { percentOrDash, seconds, secondsOrDash } from './format';
 import { TTR_MARKS, TTR_SCALE_MS } from './ttrScale';
 import type { Confusion } from '../core/confusions';
@@ -54,9 +56,10 @@ function Baseline() {
   );
 }
 
-export function App({ engine, progress }: Core) {
+export function App({ engine, progress, screens }: Core & { screens: ScreenHistory }) {
   const view = useSyncExternalStore(engine.subscribe, engine.getView);
-  const [screen, setScreen] = useState<'home' | 'stats' | 'settings'>('home');
+  const screen = useSyncExternalStore(screens.subscribe, screens.current);
+  useLayoutEffect(() => window.scrollTo(0, 0), [screen]); // each screen opens at its top
 
   if (view.phase === 'idle' && screen === 'stats') {
     return (
@@ -65,12 +68,12 @@ export function App({ engine, progress }: Core) {
         confusions={progress.confusions()}
         trend={progress.sessionTrend()}
         onPlayCharacter={(ch) => engine.previewCharacter(ch)}
-        onBack={() => setScreen('home')}
+        onBack={screens.back}
       />
     );
   }
   if (view.phase === 'idle' && screen === 'settings') {
-    return <SettingsScreen progress={progress} onBack={() => setScreen('home')} />;
+    return <SettingsScreen progress={progress} onBack={screens.back} />;
   }
   if (view.phase === 'idle') {
     const settings = progress.getSettings();
@@ -96,10 +99,10 @@ export function App({ engine, progress }: Core) {
           ▶ PLAY
         </button>
         <nav className="row">
-          <button className="btn" onClick={() => setScreen('stats')}>
+          <button className="btn" onClick={() => screens.open('stats')}>
             STATS
           </button>
-          <button className="btn" onClick={() => setScreen('settings')}>
+          <button className="btn" onClick={() => screens.open('settings')}>
             SETTINGS
           </button>
         </nav>
@@ -241,47 +244,46 @@ function StatsScreen({
   const [selected, setSelected] = useState(() => stats.find((s) => s.tried)?.character ?? stats[0].character);
   const s = stats.find((x) => x.character === selected)!;
   return (
-    <main className="page stats">
-      <h1 className="visually-hidden">Stats</h1>
-      <section className="inspect" aria-live="polite">
-        <span className={isProsign(s.character) ? 'inspect-char prosign' : 'inspect-char'}>{displayCharacter(s.character)}</span>
-        <button
-          className="btn small"
-          aria-label={`Play ${displayCharacter(s.character)}`}
-          onClick={() => onPlayCharacter(s.character)}
-        >
-          ▶ PLAY
-        </button>
-        <Readouts
-          items={[
-            ['ACCURACY', percentOrDash(s.accuracy)],
-            ['MEDIAN TTR', secondsOrDash(s.medianTtrMs)],
-            ['STRENGTH', percentOrDash(s.tried ? s.strength : null)],
-          ]}
-        />
-      </section>
-      <ul className="matrix">
-        {stats.map((x) => (
-          <li key={x.character}>
-            <button
-              className={[x.tried ? '' : 'untried', x.lessonOn ? '' : 'off'].join(' ').trim() || undefined}
-              aria-pressed={x.character === selected}
-              style={{ ['--strength' as string]: x.strength }}
-              onClick={() => setSelected(x.character)}
-            >
-              {displayCharacter(x.character)}
-            </button>
-          </li>
-        ))}
-      </ul>
-      <p className="legend">BRIGHTER = STRONGER · TAP A CHARACTER</p>
-      <TtrChart stats={stats} />
-      <Confusions confusions={confusions} />
-      <SessionTrend trend={trend} />
-      <button className="btn" onClick={onBack}>
-        ◀ BACK
-      </button>
-    </main>
+    <>
+      <TopBar title="Stats" onBack={onBack} />
+      <main className="page stats">
+        <section className="inspect" aria-live="polite">
+          <span className={isProsign(s.character) ? 'inspect-char prosign' : 'inspect-char'}>{displayCharacter(s.character)}</span>
+          <button
+            className="btn small"
+            aria-label={`Play ${displayCharacter(s.character)}`}
+            onClick={() => onPlayCharacter(s.character)}
+          >
+            ▶ PLAY
+          </button>
+          <Readouts
+            items={[
+              ['ACCURACY', percentOrDash(s.accuracy)],
+              ['MEDIAN TTR', secondsOrDash(s.medianTtrMs)],
+              ['STRENGTH', percentOrDash(s.tried ? s.strength : null)],
+            ]}
+          />
+        </section>
+        <ul className="matrix">
+          {stats.map((x) => (
+            <li key={x.character}>
+              <button
+                className={[x.tried ? '' : 'untried', x.lessonOn ? '' : 'off'].join(' ').trim() || undefined}
+                aria-pressed={x.character === selected}
+                style={{ ['--strength' as string]: x.strength }}
+                onClick={() => setSelected(x.character)}
+              >
+                {displayCharacter(x.character)}
+              </button>
+            </li>
+          ))}
+        </ul>
+        <p className="legend">BRIGHTER = STRONGER · TAP A CHARACTER</p>
+        <TtrChart stats={stats} />
+        <Confusions confusions={confusions} />
+        <SessionTrend trend={trend} />
+      </main>
+    </>
   );
 }
 
@@ -337,75 +339,73 @@ function SettingsScreen({ progress, onBack }: { progress: Progress; onBack: () =
   const [revision, setRevision] = useState(0);
 
   return (
-    <main className="page settings">
-      <h1 className="visually-hidden">Settings</h1>
-      <section className="knobs">
-        <RangeSetting
-          label="SPEED"
-          unit="WPM"
-          value={settings.wpm}
-          range={SETTING_RANGES.wpm}
-          onChange={(wpm) => change({ wpm })}
-        />
-        <RangeSetting
-          label="TONE"
-          unit="HZ"
-          step={10}
-          value={settings.toneHz}
-          range={SETTING_RANGES.toneHz}
-          onChange={(toneHz) => change({ toneHz })}
-        />
-        <RangeSetting
-          label="SESSION"
-          unit="MIN"
-          value={settings.sessionMinutes}
-          range={SETTING_RANGES.sessionMinutes}
-          onChange={(sessionMinutes) => change({ sessionMinutes })}
-        />
-      </section>
-      <section className="panel-section lessons">
-        <h2>LICW BEGINNERS' CAROUSEL</h2>
-        {LESSONS_BY_BLOCK.map(({ block, lessons }) => (
-          <fieldset key={block} className="lesson-block">
-            <legend className="visually-hidden">{block}</legend>
-            {lessons.map((l) => {
-              const on = settings.lessons.includes(l.id);
-              const locked = on && !progress.canTurnOffLesson(settings, l.id);
-              return (
-                <button
-                  key={l.id}
-                  role="switch"
-                  aria-checked={on}
-                  className="lesson-toggle"
-                  disabled={locked}
-                  onClick={() => toggleLesson(l.id, !on)}
-                >
-                  <i className={on ? 'lamp on' : 'lamp'} />
-                  {lessonLabel(l)}
-                </button>
-              );
-            })}
-          </fieldset>
-        ))}
-        <p className="note">Changes apply from the next session.</p>
-      </section>
+    <>
+      <TopBar title="Settings" onBack={onBack} />
+      <main className="page settings">
+        <section className="knobs">
+          <RangeSetting
+            label="SPEED"
+            unit="WPM"
+            value={settings.wpm}
+            range={SETTING_RANGES.wpm}
+            onChange={(wpm) => change({ wpm })}
+          />
+          <RangeSetting
+            label="TONE"
+            unit="HZ"
+            step={10}
+            value={settings.toneHz}
+            range={SETTING_RANGES.toneHz}
+            onChange={(toneHz) => change({ toneHz })}
+          />
+          <RangeSetting
+            label="SESSION"
+            unit="MIN"
+            value={settings.sessionMinutes}
+            range={SETTING_RANGES.sessionMinutes}
+            onChange={(sessionMinutes) => change({ sessionMinutes })}
+          />
+        </section>
+        <section className="panel-section lessons">
+          <h2>LICW BEGINNERS' CAROUSEL</h2>
+          {LESSONS_BY_BLOCK.map(({ block, lessons }) => (
+            <fieldset key={block} className="lesson-block">
+              <legend className="visually-hidden">{block}</legend>
+              {lessons.map((l) => {
+                const on = settings.lessons.includes(l.id);
+                const locked = on && !progress.canTurnOffLesson(settings, l.id);
+                return (
+                  <button
+                    key={l.id}
+                    role="switch"
+                    aria-checked={on}
+                    className="lesson-toggle"
+                    disabled={locked}
+                    onClick={() => toggleLesson(l.id, !on)}
+                  >
+                    <i className={on ? 'lamp on' : 'lamp'} />
+                    {lessonLabel(l)}
+                  </button>
+                );
+              })}
+            </fieldset>
+          ))}
+          <p className="note">Changes apply from the next session.</p>
+        </section>
 
-      <MishearingList key={revision} progress={progress} />
+        <MishearingList key={revision} progress={progress} />
 
-      <section className="panel-section">
-        <h2>PROGRESS</h2>
-        <ResetProgress
-          onReset={() => {
-            progress.resetProgress();
-            setRevision((r) => r + 1); // the "I was right" log is gone: refresh the suggestions
-          }}
-        />
-      </section>
-
-      <button className="btn" onClick={onBack}>
-        ◀ BACK
-      </button>
-    </main>
+        <section className="panel-section">
+          <h2>PROGRESS</h2>
+          <ResetProgress
+            onReset={() => {
+              progress.resetProgress();
+              setRevision((r) => r + 1); // the "I was right" log is gone: refresh the suggestions
+            }}
+          />
+        </section>
+      </main>
+    </>
   );
 }
 
@@ -515,10 +515,10 @@ function ResetProgress({ onReset }: { onReset: () => void }) {
   }
   return (
     <>
-      <button className="btn danger" onClick={() => setState('confirming')}>
-        RESET PROGRESS
-      </button>
-      {state === 'done' && <p className="note">Progress reset.</p>}
+        <button className="btn danger" onClick={() => setState('confirming')}>
+          RESET PROGRESS
+        </button>
+        {state === 'done' && <p className="note">Progress reset.</p>}
     </>
   );
 }
