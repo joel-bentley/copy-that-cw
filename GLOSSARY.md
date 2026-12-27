@@ -37,7 +37,7 @@ The short pause shown as "Ready…" before the first trial and after each resume
 _Avoid_: Countdown, warm-up
 
 **Time to recognize (TTR)**:
-How long a correct answer took: from the end of the character's tone to the moment the user starts speaking (voice onset). Judged against fixed marks: 600 ms or less is instant, 2 s or more gets no credit.
+How long a correct answer took: from the moment the user hears the character's tone end to the moment the user starts speaking (voice onset). Delay added by the device (sound still on its way to the ear, or speech not yet reaching the app) is not the user's, and doesn't count. Judged against fixed marks: 900 ms or less is instant, 2 s or more gets no credit.
 _Avoid_: Response time, reaction time, delay
 
 **Strength**:

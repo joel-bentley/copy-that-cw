@@ -1,5 +1,7 @@
 # A fixed 2 s answer limit instead of an adaptive one
 
+> The 600 ms instant mark below is now 900 ms, and TTR no longer includes the device's delay: see ADR 0004.
+
 The app used to have one adaptive time limit (3 s to start, −3% per correct answer, +15% per miss) that held the learner at about 85% correct, and a correct answer's strength was judged against that limit. Strength is now judged on a fixed scale instead: Time to recognize (TTR) at or under 600 ms is instant, and at or over 2 s gets no speed credit. With that scale, an adaptive limit counts slowness twice. Once the limit has fallen to, say, 0.8 s, a correct answer at 1.0 s is a miss (accuracy drops and the spoken answer plays) and is also slow on the TTR scale. So the limit is now fixed at 2 s, the same mark where TTR credit reaches zero. A miss means "didn't know it, or too slow to earn any credit", and speed is measured only by TTR.
 
 ## Considered options

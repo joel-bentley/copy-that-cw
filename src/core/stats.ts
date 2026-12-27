@@ -9,8 +9,8 @@ const RECENT_KEPT = 20;
 const STRENGTH_WINDOW = 10;
 /** Below this many trials, strength is scaled down in proportion. */
 const FULL_TRIALS = 5;
-/** The instant mark: a TTR at or under this is instant (speed score 1). */
-export const INSTANT_TTR_MS = 600;
+/** The instant mark: a TTR at or under this is instant (speed score 1). Its source: docs/adr/0004. */
+export const INSTANT_TTR_MS = 900;
 /**
  * The 2 s mark, which is both the answer limit (the voice onset must come within this long after the
  * tone ends) and where TTR earns no speed credit. One mark on purpose: see docs/adr/0003.
@@ -39,7 +39,7 @@ export function amendLastOutcome(stats: StatsTable, ch: string, change: (o: Outc
   return { ...stats, [ch]: { ...entry, recent } };
 }
 
-/** 1 at 600 ms or less, 0 at 2 s or more, on a log scale in between. */
+/** 1 at the instant mark or less, 0 at 2 s or more, on a log scale in between. */
 function speedScore(ttrMs: number): number {
   if (ttrMs <= INSTANT_TTR_MS) return 1;
   if (ttrMs >= ANSWER_LIMIT_MS) return 0;
@@ -121,7 +121,7 @@ export function weakestCharacters(stats: StatsTable, characters: readonly string
 
 /**
  * Readouts over a list of TTRs (of correct answers): their median, and the percentage (0–100) that
- * are instant (600 ms or less). Both null for an empty list.
+ * are instant (at or under the instant mark). Both null for an empty list.
  */
 export function ttrReadouts(ttrMs: readonly number[]): TtrReadouts {
   if (ttrMs.length === 0) return { medianTtrMs: null, percentInstant: null };

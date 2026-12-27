@@ -1,6 +1,6 @@
 // The device port: the only seam between the core and the outside world.
 // The core receives one of these; the browser adapter (src/browser/) implements it,
-// and tests use a fake. Pure types — no browser or React imports.
+// and tests use a fake. Types and one constant — no browser or React imports.
 
 /** Unsubscribe function returned by every `on*` subscription. */
 export type Unsubscribe = () => void;
@@ -12,7 +12,10 @@ export interface Audio {
    * allows sound that was first started from one.
    */
   prepare(): void;
-  /** Play a character's Morse tone. Resolves when the tone has finished sounding. */
+  /**
+   * Play a character's Morse tone. Resolves when the tone has finished sounding at the user's ear:
+   * the adapter waits out any delay on the way there (e.g. Bluetooth).
+   */
   playCharacter(ch: string, wpm: number, hz: number): Promise<void>;
   /** The "correct" chime. Resolves when finished. */
   playChime(): Promise<void>;
@@ -56,6 +59,12 @@ export interface Recognizer {
 
 export type MicError = { kind: 'not-allowed' };
 
+/**
+ * The longest after the user starts speaking that `MicLevel` may report it: the slowest route's input
+ * delay (250 ms on AirPods, see docs/adr/0004) and the time to detect it.
+ */
+export const MAX_ONSET_REPORT_MS = 300;
+
 export interface MicLevel {
   /**
    * Open the mic (it may ask for permission). Resolves once it is open, then calibrates the
@@ -69,13 +78,17 @@ export interface MicLevel {
   /** Close the mic. */
   stop(): void;
   /**
-   * Watch for voice onsets, starting at `fromMs` (the moment a tone ended, on the `Clock.now()`
+   * Watch for voice onsets, starting at `fromMs` (the moment the user heard a tone end, on the `Clock.now()`
    * timeline). The adapter applies its echo guard after `fromMs`, then emits an onset each time
    * the voice starts again after a short silence (a cough, then the answer), until `stop()` or
    * the next call, which replaces this one.
    */
   watchFrom(fromMs: number): void;
-  /** Fired when voice onset is detected; `atMs` is on the same timeline as `Clock.now()`. */
+  /**
+   * Fired when voice onset is detected. `atMs` is when the user started speaking, on the same
+   * timeline as `Clock.now()`: the adapter has taken off the input delay, so it is already in the
+   * past, by up to MAX_ONSET_REPORT_MS.
+   */
   onVoiceOnset(listener: (atMs: number) => void): Unsubscribe;
 }
 

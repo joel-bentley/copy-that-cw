@@ -1,6 +1,6 @@
 // The session engine: the drill loop and trial state machine, built against the device port.
 // Pure: no browser or React imports. The UI renders `getView()` and sends commands.
-import type { Device, MicError, RecognitionResult, RecognizerError, TimerId, Unsubscribe } from './device';
+import { MAX_ONSET_REPORT_MS, type Device, type MicError, type RecognitionResult, type RecognizerError, type TimerId, type Unsubscribe } from './device';
 import type { AliasList } from './forms';
 import { DEFAULT_LESSONS, lessonCharacters } from './lessons';
 import { matchAnswer, saysRight } from './matcher';
@@ -263,7 +263,8 @@ export function createSessionEngine({
     tracker.openTrial();
     setView({ phase: 'listening', timerBar: { trial: ++trialNumber, durationMs: ANSWER_LIMIT_MS } });
     // The voice onset (or, without one, the word) must come within the limit.
-    schedule(ANSWER_LIMIT_MS, () => void finishTrial(false));
+    // The trial stays open a little longer, for an onset just inside the limit still on its way from the mic.
+    schedule(ANSWER_LIMIT_MS + MAX_ONSET_REPORT_MS, () => void finishTrial(false));
   }
 
   async function finishTrial(correct: boolean, said?: string) {
@@ -547,7 +548,8 @@ export function createSessionEngine({
   /**
    * A voice onset within the limit gives the recognizer until the later of the limit and the onset
    * plus the grace period. A later onset replaces an earlier one (a cough that produced no word),
-   * so the answer is timed from the onset just before the word. Onsets after the limit are ignored.
+   * so the answer is timed from the onset just before the word. An onset after the limit is a miss,
+   * or is ignored if there was one within it.
    */
   function onVoiceOnset(atMs: number) {
     if (target === null) {
@@ -559,7 +561,10 @@ export function createSessionEngine({
       return;
     }
     const limitEndMs = toneEndMs + ANSWER_LIMIT_MS;
-    if (atMs > limitEndMs) return;
+    if (atMs > limitEndMs) {
+      if (onsetMs === null) void finishTrial(false);
+      return;
+    }
     onsetMs = atMs;
     cancelTimer();
     const deadlineMs = Math.max(limitEndMs, atMs + GRACE_MS);
@@ -613,6 +618,8 @@ export function createSessionEngine({
         }
         continue;
       }
+      // Without an onset, the word itself must come within the limit.
+      if (onsetMs === null && clock.now() > toneEndMs + ANSWER_LIMIT_MS) continue;
       const match = matchAnswer(fresh, target, aliases);
       if (match.kind !== 'none') {
         void finishTrial(match.kind === 'correct', match.kind === 'other' ? match.character : undefined);
