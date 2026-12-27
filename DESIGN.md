@@ -37,6 +37,19 @@ Before building the app, a single-page test runs on the tablet. It plays a chara
 - Letter names fail but NATO passes: go ahead, and rely on "I was right" for misses.
 - NATO fails too: switch to Expo for Android only, using `expo-speech-recognition` and `react-native-audio-api`. The core TypeScript logic carries over.
 
+## Step 0b — reaction-time test page: **not yet run**
+The page is at `spike/reaction-test/` and live at `/reaction-test/`. It splits a measured time into the user's part and the device's part, on AirPods and on the iPhone speaker with its built-in mic. It uses the app's onset rule (`src/browser/mic.ts`) and times its beep the way the app times a tone:
+- **A, visual naming** (44 trials): a character is shown, and the user says its word. This is the human baseline.
+- **B, audio reaction** (30 trials): a beep plays, and the user says "go".
+- **C, audio loopback** (20 trials): the phone plays a click and hears it with its own mic, with mic processing off and no echo guard.
+
+It also logs `outputLatency`, `baseLatency`, the mic settings applied and the device labels, and exports every trial as CSV. The rules for using the results were fixed before the run, in `.scratch/ttr-device-delay/spec.md`:
+- **Instant mark** = median A on AirPods, rounded up to the nearest 50 ms. It replaces 600 ms.
+- **Device delay** is corrected by the first method that holds up: the reported delay plus a fixed input allowance (if the reported delay is within about 30 ms of the loopback), then a fixed offset for each route (if the device labels tell the routes apart), then a one-time "say go" calibration in Settings.
+- The 2 s answer limit is judged on the corrected time.
+
+Results (hardware, date, medians by condition and route, reported versus measured delay, the per-character finding): to be filled in after the run.
+
 ## Characters
 A–Z, 0–9, `.` `,` `/` `?` and the prosigns ‹AR› ‹SK› ‹BT› ‹BK› (44 in total): every character of the Long Island CW Club (LICW) Beginners' Carousel.
 

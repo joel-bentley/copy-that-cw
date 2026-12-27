@@ -9,7 +9,7 @@ const APP_NAME = 'Copy That';
 const MANIFEST = 'manifest.webmanifest';
 const SERVICE_WORKER = 'sw.js';
 // Test pages published inside the app's scope by .github/workflows/pages.yml; the service worker leaves them alone.
-const TEST_PAGES = ['speech-test/', 'audio-test/'];
+const TEST_PAGES = ['speech-test/', 'audio-test/', 'reaction-test/'];
 const APPLE_TOUCH_ICON = 'icons/apple-touch-icon.png';
 const ICONS = { 'icons/icon-192.png': 192, 'icons/icon-512.png': 512, [APPLE_TOUCH_ICON]: 180 };
 

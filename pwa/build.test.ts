@@ -156,7 +156,7 @@ describe('service worker', () => {
     expect(await js?.text()).toBe(readText(script));
   });
 
-  it.each(['speech-test', 'audio-test'])('leaves the test page at /%s/ (inside its scope) to the network', async (page) => {
+  it.each(['speech-test', 'audio-test', 'reaction-test'])('leaves the test page at /%s/ (inside its scope) to the network', async (page) => {
     const worker = sw();
     await worker.install();
     await worker.activate();

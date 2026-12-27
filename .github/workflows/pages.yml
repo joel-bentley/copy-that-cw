@@ -29,13 +29,14 @@ jobs:
         run: npm test
       - name: Build
         run: npm run build
-      # The app at the site root, the test pages at /speech-test/ and /audio-test/.
+      # The app at the site root, the test pages at /speech-test/, /audio-test/ and /reaction-test/.
       - name: Assemble site
         run: |
           mkdir -p _site
           cp -r dist/. _site/
           cp -r spike/speech-test _site/speech-test
           cp -r spike/audio-test _site/audio-test
+          cp -r spike/reaction-test _site/reaction-test
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:

@@ -1,0 +1,522 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Copy That: reaction-time test (Step 0b)</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; background: #111; color: #eee; }
+  h1 { font-size: 1.2rem; margin: 0 0 12px; }
+  h2 { font-size: 1rem; margin: 20px 0 8px; color: #9cf; }
+  button { font-size: 1rem; padding: 10px 16px; margin: 4px 4px 4px 0; border-radius: 8px; border: 0; background: #2a6; color: #fff; }
+  button.secondary { background: #444; }
+  button.danger { background: #a33; }
+  button.discard { background: #b70; font-size: 1.2rem; padding: 14px 22px; }
+  button:disabled { opacity: .4; }
+  label { margin-right: 12px; }
+  select, input[type=text] { font-size: 1rem; }
+  p.muted { margin: 4px 0 8px; }
+  #stage { text-align: center; margin: 12px 0; }
+  #glyph { font-size: 8rem; line-height: 1.1; min-height: 9rem; font-weight: 600; }
+  #glyph.prosign { font-size: 5rem; }
+  #status { color: #aaa; min-height: 1.5rem; }
+  #live { font-family: ui-monospace, monospace; font-size: 1.1rem; min-height: 1.5rem; }
+  .box { white-space: pre-wrap; font-family: ui-monospace, monospace; font-size: .8rem; background: #1b1b1b; padding: 8px; border-radius: 6px; overflow-x: auto; }
+  #log { font-family: ui-monospace, monospace; font-size: .75rem; max-height: 35vh; overflow-y: auto; background: #1b1b1b; padding: 8px; border-radius: 6px; }
+  .ok { color: #6d6; } .bad { color: #f66; } .muted { color: #888; } .warn { color: #fc6; }
+</style>
+</head>
+<body>
+<h1>Copy That: reaction-time test, Step 0b</h1>
+<p class="muted">
+  Splits a measured time into your part and the device's part. Run A, B and C on each route.
+  A and B need you; C runs by itself. Results stay on this page (saved in this browser) until you clear them.
+</p>
+
+<h2>1. Route</h2>
+<label>Route
+  <select id="route">
+    <option value="airpods">AirPods</option>
+    <option value="speaker">iPhone speaker + built-in mic</option>
+  </select>
+</label>
+<label>Label <input id="routeLabel" type="text" size="18" placeholder="e.g. AirPods Pro 2"></label>
+<p class="muted">Switch the audio route in Control Center before each run, then choose it here.</p>
+
+<h2>2. Conditions</h2>
+<p class="muted"><b>A, visual naming</b> (44 trials): a character appears. Say its word ("Kilo", "Seven", "Break") as soon as you know it.</p>
+<button id="btnA">Run A</button>
+<p class="muted"><b>B, audio reaction</b> (30 trials): a beep plays. Say "go" as soon as you hear it end.</p>
+<button id="btnB">Run B</button>
+<p class="muted">
+  <b>C, audio loopback</b> (20 trials): the phone plays a click and listens for it with its own mic. Stay quiet.
+  <br>On AirPods, hold an earbud against the iPhone's bottom mic. If C still finds nothing, the summary uses B on AirPods minus B on the speaker instead.
+</p>
+<button id="btnC">Run C</button>
+<button id="btnStop" class="danger" disabled>Stop</button>
+
+<div id="stage">
+  <div id="glyph"></div>
+  <div id="status"></div>
+  <div id="live"></div>
+  <button id="btnDiscard" class="discard" disabled>Discard last trial</button>
+</div>
+
+<h2>Device report (latest run)</h2>
+<div id="device" class="box">No run yet.</div>
+
+<h2>Summary by route</h2>
+<div id="summary" class="box">No trials yet.</div>
+
+<h2>Condition A by character</h2>
+<p class="muted">Median onset per character. Do soft-start words (Hotel, Sierra, Foxtrot, Whiskey) come out later than hard starts (Kilo, Tango, Bravo)?</p>
+<div id="perWord" class="box">No A trials yet.</div>
+
+<h2>Export</h2>
+<button id="btnCopy" class="secondary">Copy CSV</button>
+<button id="btnDownload" class="secondary">Download CSV</button>
+<button id="btnClear" class="secondary">Clear results</button>
+
+<h2>Live log</h2>
+<div id="log"></div>
+
+<script>
+'use strict';
+
+// ---------- Characters (the app's 44, with the word the app says for each) ----------
+const CHARS = [
+  ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split(''), ...'0123456789'.split(''), '.', ',', '/', '?',
+  '<AR>', '<SK>', '<BT>', '<BK>',
+];
+const NATO = {
+  A:'Alfa',B:'Bravo',C:'Charlie',D:'Delta',E:'Echo',F:'Foxtrot',G:'Golf',H:'Hotel',I:'India',J:'Juliet',
+  K:'Kilo',L:'Lima',M:'Mike',N:'November',O:'Oscar',P:'Papa',Q:'Quebec',R:'Romeo',S:'Sierra',T:'Tango',
+  U:'Uniform',V:'Victor',W:'Whiskey',X:'X-ray',Y:'Yankee',Z:'Zulu',
+};
+const NAMES = {
+  '0':'Zero','1':'One','2':'Two','3':'Three','4':'Four','5':'Five','6':'Six','7':'Seven','8':'Eight','9':'Nine',
+  '.':'Period',',':'Comma','/':'Slash','?':'Question mark',
+  '<AR>':'End of message','<SK>':'End of contact','<BT>':'New paragraph','<BK>':'Break',
+};
+const word = ch => NATO[ch] || NAMES[ch];
+const isProsign = ch => /^<[A-Z]+>$/.test(ch);
+// As the app shows it: a prosign is its letters with a bar over them.
+const glyphOf = ch => isProsign(ch) ? ch.slice(1, -1).replace(/./g, '$&̅') : ch;
+
+// ---------- Settings that copy the app ----------
+// Onset rule: identical to src/browser/mic.ts.
+const CALIBRATE_MS = 600, CALIBRATE_STEP_MS = 20, FLOOR_PERCENTILE = 0.9;
+const THRESHOLD_FACTOR = 4, MIN_THRESHOLD = 0.01, GUARD_MS = 120, POLL_MS = 10, FFT_SIZE = 1024;
+// Tone shape: identical to src/browser/audio.ts, at the app's default 700 Hz.
+const RAMP_S = 0.005, LEVEL = 0.5, LEAD_S = 0.05, TONE_HZ = 700;
+const BEEP_S = 0.12;              // a dah at the app's default 30 WPM
+const N = { A: CHARS.length, B: 30, C: 20 };
+const HUMAN_TIMEOUT_MS = 3000;    // A and B: no onset by then counts as "no onset"
+const LOOPBACK_TIMEOUT_MS = 1000; // C: no onset within 1 s is "no detection"
+
+// ---------- Audio ----------
+let ctx = null;
+function audio() {
+  if (navigator.audioSession && navigator.audioSession.type !== 'play-and-record') {
+    try { navigator.audioSession.type = 'play-and-record'; } catch (e) { log('audioSession failed: ' + e, 'warn'); }
+  }
+  if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
+  if (ctx.state === 'suspended') ctx.resume();
+  return ctx;
+}
+/** The app's playTones, for one tone: resolves on 'ended'. Returns the scheduled start in performance.now() ms. */
+function playBeep() {
+  const ac = audio();
+  const osc = ac.createOscillator();
+  const gain = ac.createGain();
+  osc.type = 'sine';
+  osc.frequency.value = TONE_HZ;
+  gain.gain.value = 0;
+  osc.connect(gain).connect(ac.destination);
+  const s = ac.currentTime + LEAD_S, e = s + BEEP_S;
+  gain.gain.setValueAtTime(0, s);
+  gain.gain.linearRampToValueAtTime(LEVEL, s + RAMP_S);
+  gain.gain.setValueAtTime(LEVEL, e - RAMP_S);
+  gain.gain.linearRampToValueAtTime(0, e);
+  osc.start(s);
+  osc.stop(e + 0.02);
+  return new Promise(res => { osc.onended = () => { osc.disconnect(); gain.disconnect(); res(); }; });
+}
+/** A loud 10 ms click for the loopback. Returns its scheduled start (performance.now() ms) and a promise for 'ended'. */
+function playClick() {
+  const ac = audio();
+  const osc = ac.createOscillator();
+  const gain = ac.createGain();
+  osc.type = 'square';
+  osc.frequency.value = 1000;
+  gain.gain.value = 0;
+  osc.connect(gain).connect(ac.destination);
+  const s = ac.currentTime + LEAD_S, len = 0.01;
+  gain.gain.setValueAtTime(0, s);
+  gain.gain.linearRampToValueAtTime(1, s + 0.001);
+  gain.gain.setValueAtTime(1, s + len - 0.001);
+  gain.gain.linearRampToValueAtTime(0, s + len);
+  osc.start(s);
+  osc.stop(s + len + 0.005);
+  const startPerf = performance.now() + (s - ac.currentTime) * 1000;
+  const ended = new Promise(res => { osc.onended = () => { osc.disconnect(); gain.disconnect(); res(performance.now()); }; });
+  return { startPerf, ended };
+}
+const ms = s => (typeof s === 'number' ? Math.round(s * 1000 * 10) / 10 : null);
+function latencies() {
+  const ac = audio();
+  return { outputLatencyMs: ms(ac.outputLatency), baseLatencyMs: ms(ac.baseLatency), sampleRate: ac.sampleRate };
+}
+
+// ---------- Mic (the app's onset rule) ----------
+let mic = null; // { stream, analyser, buf, threshold, floor, settings }
+async function openMic(processing) {
+  closeMic();
+  const constraints = processing
+    ? { echoCancellation: true, noiseSuppression: true }                         // as in the app
+    : { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: constraints });
+  const ac = audio();
+  const source = ac.createMediaStreamSource(stream);
+  const analyser = ac.createAnalyser();
+  analyser.fftSize = FFT_SIZE;
+  source.connect(analyser);
+  const track = stream.getAudioTracks()[0];
+  mic = { stream, source, analyser, buf: new Float32Array(FFT_SIZE), threshold: null, floor: null,
+          requested: constraints, settings: track && track.getSettings ? track.getSettings() : {},
+          trackLabel: track ? track.label : '' };
+  const samples = [];
+  const t0 = performance.now();
+  while (performance.now() - t0 < CALIBRATE_MS) { samples.push(level()); await sleep(CALIBRATE_STEP_MS); }
+  samples.sort((a, b) => a - b);
+  mic.floor = samples[Math.floor(samples.length * FLOOR_PERCENTILE)] || 0;
+  mic.threshold = Math.max(mic.floor * THRESHOLD_FACTOR, MIN_THRESHOLD);
+}
+function level() {
+  mic.analyser.getFloatTimeDomainData(mic.buf);
+  let sum = 0;
+  for (const v of mic.buf) sum += v * v;
+  return Math.sqrt(sum / mic.buf.length);
+}
+function closeMic() {
+  if (!mic) return;
+  mic.source.disconnect();
+  mic.stream.getTracks().forEach(t => t.stop());
+  mic = null;
+}
+/** The first poll from `fromMs` (+ guard) on whose level is over the threshold, or null by `timeoutMs`. */
+function waitOnset(fromMs, guardMs, timeoutMs) {
+  return new Promise(res => {
+    const id = setInterval(() => {
+      const now = performance.now();
+      if (!running || now > fromMs + timeoutMs) { clearInterval(id); res(null); return; }
+      if (now < fromMs + guardMs) return;
+      if (level() > mic.threshold) { clearInterval(id); res(now); }
+    }, POLL_MS);
+  });
+}
+
+// ---------- Helpers ----------
+const $ = id => document.getElementById(id);
+const sleep = t => new Promise(r => setTimeout(r, t));
+const nextFrame = () => new Promise(r => requestAnimationFrame(r));
+const randomWait = () => 1000 + Math.random() * 2000;
+function shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+function median(xs) {
+  if (!xs.length) return null;
+  const s = [...xs].sort((a, b) => a - b), m = s.length >> 1;
+  return Math.round(s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2);
+}
+function log(msg, cls = '') {
+  const d = document.createElement('div');
+  d.className = cls;
+  d.textContent = new Date().toISOString().slice(11, 23) + '  ' + msg;
+  $('log').prepend(d);
+}
+
+// ---------- Saved results ----------
+const KEY = 'copyThatReactionTest';
+const saved = JSON.parse(localStorage.getItem(KEY) || '{"runs":[],"trials":[]}');
+const runs = saved.runs, trials = saved.trials;
+function save() { localStorage.setItem(KEY, JSON.stringify({ runs, trials })); render(); }
+
+async function deviceLabels() {
+  try {
+    const ds = await navigator.mediaDevices.enumerateDevices();
+    return ds.filter(d => d.kind === 'audioinput' || d.kind === 'audiooutput')
+      .map(d => `${d.kind}: ${d.label || '(no label)'}`);
+  } catch (e) { return ['enumerateDevices failed: ' + e.message]; }
+}
+
+// ---------- Running a condition ----------
+let running = false;
+let current = null; // the run in progress
+function setRunning(r) {
+  running = r;
+  for (const id of ['btnA', 'btnB', 'btnC', 'route', 'routeLabel', 'btnClear']) $(id).disabled = r;
+  $('btnStop').disabled = !r;
+  $('btnDiscard').disabled = !r;
+}
+$('btnStop').onclick = () => { running = false; };
+$('btnDiscard').onclick = () => {
+  const t = current && [...trials].reverse().find(x => x.runId === current.id && !x.discarded);
+  if (!t) return;
+  t.discarded = true;
+  save();
+  log(`discarded ${t.condition} trial ${t.n} (${t.cue})`, 'warn');
+  showLive();
+};
+
+function showLive() {
+  if (!current) { $('live').textContent = ''; return; }
+  const mine = trials.filter(t => t.runId === current.id && !t.discarded);
+  const timed = mine.map(t => t.ms).filter(x => x !== null);
+  const miss = current.condition === 'C' ? 'no detection' : 'no onset';
+  $('live').textContent = `${current.condition}: ${timed.length}/${N[current.condition]} timed · ` +
+    `median ${median(timed) ?? '–'} ms` + (mine.length > timed.length ? ` · ${mine.length - timed.length} ${miss}` : '');
+}
+
+async function startRun(condition) {
+  const route = $('route').value;
+  current = { id: Date.now(), condition, route, routeLabel: $('routeLabel').value.trim(), when: new Date().toISOString() };
+  setRunning(true);
+  $('glyph').textContent = '';
+  $('status').textContent = 'Opening the mic and measuring the noise floor. Stay quiet…';
+  try {
+    audio();
+    await openMic(condition !== 'C');
+  } catch (e) {
+    log('mic failed: ' + e.message, 'bad');
+    $('status').textContent = 'The mic did not open.';
+    setRunning(false);
+    return null;
+  }
+  Object.assign(current, latencies(), {
+    floor: +mic.floor.toFixed(5), threshold: +mic.threshold.toFixed(5),
+    requested: mic.requested, applied: mic.settings, trackLabel: mic.trackLabel, devices: await deviceLabels(),
+  });
+  runs.push(current);
+  save();
+  showDevice(current);
+  log(`${condition} on ${route}: outputLatency ${current.outputLatencyMs} ms, baseLatency ${current.baseLatencyMs} ms, ` +
+      `threshold ${current.threshold}`, 'muted');
+  showLive();
+  return current;
+}
+function endRun() {
+  if (current) {
+    // iOS may only settle its reported delay once audio has played: record it again at the end.
+    const after = latencies();
+    current.outputLatencyEndMs = after.outputLatencyMs;
+    current.baseLatencyEndMs = after.baseLatencyMs;
+    current.stopped = !running;
+    save();
+    showDevice(current);
+  }
+  closeMic();
+  $('glyph').textContent = '';
+  $('status').textContent = running ? 'Done.' : 'Stopped.';
+  setRunning(false);
+  $('btnDiscard').disabled = false; // a slip on the last trial can still be thrown out
+}
+function record(run, n, cue, msValue, extra = {}) {
+  const t = { runId: run.id, condition: run.condition, route: run.route, n, cue, word: extra.word ?? '',
+              ms: msValue === null ? null : Math.round(msValue), discarded: false, ...extra };
+  trials.push(t);
+  save();
+  showLive();
+  return t;
+}
+
+// A trial counts once it has an onset and hasn't been discarded. A slip or a miss is asked again later,
+// so A covers every character and B reaches its count; the cap stops a run that never gets there.
+const goodTrials = run => trials.filter(t => t.runId === run.id && !t.discarded && t.ms !== null);
+const maxAttempts = n => 2 * n;
+
+$('btnA').onclick = async () => {
+  const run = await startRun('A');
+  if (!run) return;
+  const order = shuffle([...CHARS]);
+  for (let i = 0; running && i < maxAttempts(N.A); i++) {
+    const done = new Set(goodTrials(run).map(t => t.cue));
+    // Next in the shuffled order that has no good trial yet.
+    const ch = order.find(c => !done.has(c));
+    if (ch === undefined) break;
+    order.push(...order.splice(order.indexOf(ch), 1)); // if it fails, it comes round again after the rest
+    $('glyph').textContent = '';
+    $('status').textContent = `${done.size + 1}/${N.A} · get ready`;
+    await sleep(randomWait());
+    if (!running) break;
+    $('glyph').className = isProsign(ch) ? 'prosign' : '';
+    $('glyph').textContent = glyphOf(ch);
+    // Start at the frame after the glyph is drawn. The first callback runs before the frame that paints it;
+    // the second's timestamp is when that frame is shown.
+    await nextFrame();
+    const shown = await nextFrame();
+    $('status').textContent = `${done.size + 1}/${N.A} · say its word`;
+    const onset = await waitOnset(shown, GUARD_MS, HUMAN_TIMEOUT_MS);
+    if (!running) break;
+    const t = record(run, i + 1, ch, onset === null ? null : onset - shown, { word: word(ch) });
+    log(`A ${ch} (${word(ch)}): ${t.ms === null ? 'no onset, asked again later' : t.ms + ' ms'}`, t.ms === null ? 'warn' : 'ok');
+    $('glyph').textContent = t.ms === null ? '…' : '✓';
+    await sleep(700); // let the word finish before the next wait
+  }
+  endRun();
+};
+
+$('btnB').onclick = async () => {
+  const run = await startRun('B');
+  if (!run) return;
+  for (let i = 0; running && i < maxAttempts(N.B) && goodTrials(run).length < N.B; i++) {
+    $('glyph').textContent = '';
+    $('status').textContent = `${goodTrials(run).length + 1}/${N.B} · wait for the beep, then say "go"`;
+    await sleep(randomWait());
+    if (!running) break;
+    await playBeep();
+    const end = performance.now(); // as the app does: the time once the tone's 'ended' has fired
+    const onset = await waitOnset(end, GUARD_MS, HUMAN_TIMEOUT_MS);
+    if (!running) break;
+    const t = record(run, i + 1, 'beep', onset === null ? null : onset - end, { word: 'go' });
+    log(`B ${i + 1}: ${t.ms === null ? 'no onset' : t.ms + ' ms'}`, t.ms === null ? 'warn' : 'ok');
+    $('glyph').textContent = t.ms === null ? '…' : '✓';
+    await sleep(700);
+  }
+  endRun();
+};
+
+$('btnC').onclick = async () => {
+  const run = await startRun('C');
+  if (!run) return;
+  $('glyph').textContent = '';
+  for (let i = 0; i < N.C && running; i++) {
+    $('status').textContent = `${i + 1}/${N.C} · stay quiet`;
+    await sleep(600 + Math.random() * 400);
+    if (!running) break;
+    const { startPerf, ended } = playClick();
+    // No echo guard: the click is what we are listening for. Watch from the click's scheduled start.
+    const onsetP = waitOnset(startPerf, 0, LOOPBACK_TIMEOUT_MS);
+    const [onset, endedAt] = await Promise.all([onsetP, ended]);
+    if (!running) break;
+    // Primary measure: from 'ended' (where the app starts TTR) to onset. Also kept: from the scheduled start.
+    const t = record(run, i + 1, 'click', onset === null ? null : onset - endedAt, {
+      fromStartMs: onset === null ? null : Math.round(onset - startPerf),
+    });
+    log(`C ${i + 1}: ${t.ms === null ? 'no detection' : `${t.ms} ms after 'ended' (${t.fromStartMs} ms after scheduled start)`}`,
+        t.ms === null ? 'bad' : 'ok');
+    await sleep(300); // let the room go quiet again
+  }
+  endRun();
+};
+
+// ---------- Reports ----------
+function showDevice(r) {
+  const lines = [
+    `run          ${r.condition} on ${r.route}${r.routeLabel ? ' (' + r.routeLabel + ')' : ''}, ${r.when}`,
+    `outputLatency ${r.outputLatencyMs ?? 'n/a'} ms at start, ${r.outputLatencyEndMs ?? '–'} ms at end`,
+    `baseLatency   ${r.baseLatencyMs ?? 'n/a'} ms at start, ${r.baseLatencyEndMs ?? '–'} ms at end`,
+    `sample rate   ${r.sampleRate} Hz`,
+    `mic requested ${JSON.stringify(r.requested)}`,
+    `mic applied   ${JSON.stringify(r.applied)}`,
+    `mic track     ${r.trackLabel || '(no label)'}`,
+    `noise floor   ${r.floor}, threshold ${r.threshold}`,
+    ...r.devices.map(d => '  ' + d),
+  ];
+  // Did iOS honour "processing off" for C?
+  if (r.condition === 'C' && r.applied) {
+    const on = ['echoCancellation', 'noiseSuppression', 'autoGainControl'].filter(k => r.applied[k] === true);
+    if (on.length) lines.push(`WARNING: still on despite asking for off: ${on.join(', ')}`);
+  }
+  $('device').textContent = lines.join('\n');
+}
+
+const ROUTES = [['airpods', 'AirPods'], ['speaker', 'Speaker']];
+const kept = (cond, route) => trials.filter(t => t.condition === cond && t.route === route && !t.discarded);
+const timedMs = ts => ts.map(t => t.ms).filter(x => x !== null);
+const fmt = v => (v === null || v === undefined ? '–' : v + ' ms');
+
+function render() {
+  if (!trials.length) {
+    $('summary').textContent = 'No trials yet.';
+    $('perWord').textContent = 'No A trials yet.';
+    return;
+  }
+  const lines = [];
+  const med = {};
+  for (const [route, name] of ROUTES) {
+    const m = { A: median(timedMs(kept('A', route))), B: median(timedMs(kept('B', route))), C: median(timedMs(kept('C', route))) };
+    med[route] = m;
+    const rr = runs.filter(r => r.route === route);
+    const reported = k => median(rr.flatMap(r => [r[k], r[k.replace('Ms', 'EndMs')]]).filter(x => typeof x === 'number'));
+    const c = kept('C', route);
+    const cStart = median(c.map(t => t.fromStartMs).filter(x => x !== null && x !== undefined));
+    const labels = [...new Set(rr.map(r => r.trackLabel).filter(Boolean))];
+    lines.push(`${name}`);
+    lines.push(`  A visual naming   ${fmt(m.A).padEnd(9)} (${timedMs(kept('A', route)).length}/${kept('A', route).length} with an onset)`);
+    lines.push(`  B audio reaction  ${fmt(m.B).padEnd(9)} (${timedMs(kept('B', route)).length}/${kept('B', route).length} with an onset)`);
+    lines.push(`  C loopback        ${fmt(m.C).padEnd(9)} after 'ended', ${fmt(cStart)} after scheduled start ` +
+               `(${timedMs(c).length}/${c.length} detected)` +
+    (c.length && !timedMs(c).length ? '  NO DETECTION' : c.length > timedMs(c).length ? `  ${c.length - timedMs(c).length} not detected` : ''));
+    lines.push(`  reported          outputLatency ${fmt(reported('outputLatencyMs'))}, baseLatency ${fmt(reported('baseLatencyMs'))}`);
+    lines.push(`  mic labels        ${labels.length ? labels.join(' | ') : '(none)'}`);
+    lines.push('');
+  }
+  const bDiff = med.airpods.B !== null && med.speaker.B !== null ? med.airpods.B - med.speaker.B : null;
+  lines.push(`B AirPods − B speaker   ${fmt(bDiff)}   (the Bluetooth delay, if C finds nothing on AirPods)`);
+  if (med.airpods.A !== null) lines.push(`Instant mark (median A on AirPods, rounded up to 50 ms)   ${Math.ceil(med.airpods.A / 50) * 50} ms`);
+  $('summary').textContent = lines.join('\n');
+
+  const rows = CHARS.map(ch => {
+    const by = route => median(timedMs(kept('A', route).filter(t => t.cue === ch)));
+    return { ch, w: word(ch), a: by('airpods'), s: by('speaker') };
+  }).filter(r => r.a !== null || r.s !== null)
+    .sort((x, y) => (y.a ?? y.s) - (x.a ?? x.s));
+  $('perWord').textContent = rows.length
+    ? ['char  word              AirPods   Speaker', ...rows.map(r =>
+        `${r.ch.padEnd(5)} ${r.w.padEnd(17)} ${String(r.a ?? '–').padStart(7)}   ${String(r.s ?? '–').padStart(7)}`)].join('\n')
+    : 'No A trials yet.';
+}
+render();
+
+// ---------- Export ----------
+function csv() {
+  const runById = new Map(runs.map(r => [r.id, r]));
+  const head = ['run_id', 'run_started', 'condition', 'route', 'route_label', 'trial', 'cue', 'word', 'ms',
+    'ms_from_scheduled_start', 'discarded', 'output_latency_ms', 'base_latency_ms', 'output_latency_end_ms',
+    'base_latency_end_ms', 'noise_floor', 'threshold', 'mic_applied', 'mic_track', 'devices', 'user_agent'];
+  const q = v => {
+    const s = v === null || v === undefined ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v);
+    return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  };
+  const lines = [head.join(',')];
+  for (const t of trials) {
+    const r = runById.get(t.runId) || {};
+    lines.push([t.runId, r.when, t.condition, t.route, r.routeLabel, t.n, t.cue, t.word, t.ms, t.fromStartMs,
+      t.discarded, r.outputLatencyMs, r.baseLatencyMs, r.outputLatencyEndMs, r.baseLatencyEndMs, r.floor,
+      r.threshold, r.applied, r.trackLabel, (r.devices || []).join(' | '), navigator.userAgent].map(q).join(','));
+  }
+  return lines.join('\n');
+}
+$('btnCopy').onclick = async () => {
+  const text = csv();
+  try { await navigator.clipboard.writeText(text); log(`CSV copied (${trials.length} trials)`, 'ok'); }
+  catch { log('Clipboard failed; use Download instead', 'warn'); }
+};
+$('btnDownload').onclick = () => {
+  const url = URL.createObjectURL(new Blob([csv()], { type: 'text/csv' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `reaction-test-${new Date().toISOString().slice(0, 10)}.csv`;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+$('btnClear').onclick = () => {
+  if (!confirm('Clear all saved results?')) return;
+  runs.length = 0;
+  trials.length = 0;
+  save();
+};
+</script>
+</body>
+</html>
