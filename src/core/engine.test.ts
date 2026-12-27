@@ -2193,6 +2193,43 @@ describe('session engine: settings', () => {
   });
 });
 
+describe('session engine: hearing a character in Stats', () => {
+  it('plays the character once at the saved speed and tone, unlocking audio first', () => {
+    const { device, engine, progress } = setup();
+    progress.changeSettings({ wpm: 24, toneHz: 550 });
+    engine.previewCharacter('Q');
+    expect(device.audio.prepareCount).toBe(1);
+    expect(device.audio.calls).toEqual([{ kind: 'character', ch: 'Q', wpm: 24, hz: 550 }]);
+    expect(engine.getView().phase).toBe('idle');
+  });
+
+  it('a second tap stops the one sounding and starts again', () => {
+    const { device, engine } = setup();
+    engine.previewCharacter('Q');
+    engine.previewCharacter('7');
+    expect(device.audio.calls.map((c) => c.kind === 'character' && c.ch)).toEqual(['Q', '7']);
+    expect(device.audio.lastCharacter).toBe('7');
+  });
+
+  it('does nothing during a session', async () => {
+    const { device, engine } = setup();
+    engine.play();
+    const ch = await untilTone(device);
+    engine.previewCharacter(ch === 'Q' ? 'R' : 'Q');
+    expect(device.audio.lastCharacter).toBe(ch);
+    expect(device.audio.calls).toHaveLength(1);
+  });
+
+  it('Play stops a character still sounding', async () => {
+    const { device, engine } = setup();
+    engine.previewCharacter('Q');
+    engine.play();
+    expect(device.audio.playing).toBeNull();
+    await untilTone(device);
+    expect(engine.getView().phase).toBe('playing');
+  });
+});
+
 describe('session engine: numbers and symbols', () => {
   /** Every lesson with a number or a symbol in it. */
   const NUMBER_AND_SYMBOL_LESSONS = ['BC2.2', 'BC2.4', 'BC2.6', 'BC2.7', 'BC2.8', 'BC2.9'];

@@ -205,7 +205,6 @@ button {
 .answer > span {
   font-size: 8.5rem;
   line-height: 1;
-  margin-top: -2.5rem;
   color: var(--phosphor);
   text-shadow:
     0 0 10px var(--phosphor),
@@ -220,49 +219,32 @@ button {
   }
 }
 
-/* Keying trace */
-.trace {
+.answer > span.prosign {
+  font-size: 5.5rem;
+}
+
+/* Idle baseline: a flat line, never a character */
+.baseline {
   position: absolute;
   left: 8%;
   width: 84%;
   height: 22%;
-  bottom: 14%;
+  top: 60%;
   overflow: visible;
+  opacity: 0.6;
+  animation: jitter 0.18s steps(2) infinite;
 }
-.trace path {
+.baseline path {
   fill: none;
   stroke: var(--phosphor);
   stroke-width: 1.2;
   vector-effect: non-scaling-stroke;
   filter: drop-shadow(0 0 3px var(--phosphor));
 }
-.answer > span.prosign {
-  font-size: 5.5rem;
-  margin-top: -1.5rem;
-}
-.answer .trace {
-  animation: draw 0.5s ease-out;
-}
-@keyframes draw {
-  from {
-    clip-path: inset(0 100% 0 0);
-  }
-}
-.trace.idle {
-  bottom: auto;
-  top: 60%;
-  opacity: 0.6;
-  animation: jitter 0.18s steps(2) infinite;
-}
 @keyframes jitter {
   50% {
     transform: translateY(1px);
   }
-}
-.trace.small {
-  position: static;
-  width: 100%;
-  height: 2.5rem;
 }
 
 /* Buttons */
@@ -367,6 +349,9 @@ button {
   width: 3.5rem;
   text-align: center;
   text-shadow: 0 0 16px var(--phosphor);
+}
+.inspect > .btn {
+  justify-self: start;
 }
 .inspect .readouts {
   grid-column: 1 / -1;
@@ -698,9 +683,8 @@ button {
 
 @media (prefers-reduced-motion: reduce) {
   .status,
-  .trace.idle,
+  .baseline,
   .answer > span,
-  .answer .trace,
   .printout span,
   .printout .cursor {
     animation: none;

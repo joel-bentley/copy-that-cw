@@ -133,6 +133,11 @@ export interface SessionEngine {
    * window does the same, and plays the chime.
    */
   iWasRight(): void;
+  /**
+   * Play one character's tone at the saved speed and tone (Stats), stopping any still sounding.
+   * Only between sessions; call from the user's gesture (it unlocks audio).
+   */
+  previewCharacter(ch: string): void;
   getView(): ViewState;
   subscribe(listener: (view: ViewState) => void): Unsubscribe;
 }
@@ -626,6 +631,7 @@ export function createSessionEngine({
         sessionStartMs = clock.wallMs();
         settings = currentSettings();
         scheduler.reset();
+        audio.stop(); // a character heard in Stats may still be sounding
         run();
       } else if (view.phase === 'paused') {
         run();
@@ -641,6 +647,13 @@ export function createSessionEngine({
       else showSummary();
     },
     iWasRight,
+    previewCharacter(ch) {
+      if (view.phase !== 'idle') return;
+      const { wpm, toneHz } = currentSettings();
+      audio.stop();
+      audio.prepare();
+      void audio.playCharacter(ch, wpm, toneHz);
+    },
     closeSummary() {
       if (view.phase !== 'summary') return;
       closeIWasRightWindow();
