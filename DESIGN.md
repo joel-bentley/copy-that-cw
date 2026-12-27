@@ -15,7 +15,7 @@ A personal app for learning **Instant Character Recognition (ICR)** of Morse cod
 - **iOS audio:** set `navigator.audioSession.type = 'play-and-record'`, so tones play with the silent switch on and share the audio route with the microphone.
 - **All sound goes through Web Audio**, the spoken answers included. On iOS, Web Audio stays quieter for about 2.3 s after speech synthesis speaks, so the app doesn't use speech synthesis (see `docs/adr/0001-recorded-spoken-answers.md`).
 - **iOS microphone prompt:** iOS asks for the microphone once per app launch, the first time Play is pressed, and doesn't ask again until the app is restarted. The app opens the mic first and starts the recognizer only once the mic is granted, so the recognizer reuses that permission and there is a single prompt. (Starting both at once, as v1 did, gave two prompts.) In the v1.1 test page on the iPhone (issue 01), "mic, then recognizer" gave one prompt. A separate count for the installed Home Screen app wasn't recorded; the once-per-launch prompt is expected there too. In a Safari tab, aA → Website Settings → Microphone → Allow should stop the prompt; this is untested. The app can't remove the prompt itself.
-- No accounts and no backend. Everything is stored in `localStorage` with a version number: settings, each character's recent trials, session summaries, the "I was right" log and alias changes. The version that brought in Carousel lessons clears anything saved by an earlier version, rather than converting it.
+- No accounts and no backend. Everything is stored in `localStorage` with a version number: settings, each character's recent trials, session summaries, the "I was right" log and alias changes. The version that brought in Carousel lessons clears anything saved by an earlier version, rather than converting it. The version that took device delay out of TTR (version 3) keeps settings, alias changes and the "I was right" log from version 2, and clears character stats and session summaries.
 - The core logic is plain TypeScript with Vitest unit tests, kept separate from React and browser APIs: Morse timing, the scheduler, strength and Time to recognize (TTR), and answer matching.
 
 ## Step 0 — speech test page (go/no-go): **PASSED on iPhone, 2026-12-16**
@@ -60,7 +60,7 @@ Results on iPhone Safari 26.6, 2026-12-27 (no trials discarded):
 
 An earlier speaker run of A is left out: the mic delivered silence (noise floor 0) and none of its 7 trials was timed. The speaker's A includes one likely false start (Zero, 136 ms), which doesn't change the median.
 
-**Chosen correction: a fixed offset for each route, picked from the mic track's label** (the spec's rule 2).
+**Chosen correction: a fixed offset for each route, picked from the mic track's label** (the spec's rule 2). The app uses the AirPods offsets for every Bluetooth headset, and the speaker's for everything else.
 
 | Route | Total delay | Output share | Input share |
 |---|---|---|---|
@@ -70,7 +70,7 @@ An earlier speaker run of A is left out: the mic delivered silence (noise floor 
 - **Totals.** The speaker's is median C (69 ms). C on AirPods gave no usable result, because the click played in the AirPods while the page listened through the AirPods mic. So the AirPods total uses the spec's fallback: 69 ms + (median B on AirPods − median B on the speaker) = 69 + 222 = 291 ms. The 222 ms has a 95% interval of about 190–280 ms.
 - **Shares.** A plays no sound, so the difference in A (180 ms) estimates the extra input delay on AirPods. The other 40 ms is extra output delay. This split is rough: the interval on the 180 ms is about 125–230 ms, and practice may have helped the speaker run, which came second. The speaker's own 70 ms couldn't be split and is all counted as input. TTR depends only on the total.
 - **Why not the reported delay.** It differs by only 8 ms between the routes, while the measured total differs by 222 ms. With one fixed input allowance, at least one route would be wrong by 100 ms or more.
-- **Instant mark: 900 ms** (median A on AirPods, 882.5 ms, rounded up), as the rule says. The app still uses 600 ms until the correction ships. **The mark and the corrected TTR don't match:** median A still contains the AirPods input delay, and corrected TTRs don't. The speaker run puts sight naming at about 633 ms with input delay taken off (703 − 70), or up to 703 ms if some of that 70 ms is really output delay. On corrected time the like-for-like mark would be about 650 ms (750 at most). We chose to keep 900 ms for now and may revisit it.
+- **Instant mark: 900 ms** (median A on AirPods, 882.5 ms, rounded up), as the rule says. See `docs/adr/0004-time-to-recognize-without-device-delay.md`. **The mark and the corrected TTR don't match:** median A still contains the AirPods input delay, and corrected TTRs don't. The speaker run puts sight naming at about 633 ms with input delay taken off (703 − 70), or up to 703 ms if some of that 70 ms is really output delay. On corrected time the like-for-like mark would be about 650 ms (750 at most). We chose to keep 900 ms for now and may revisit it.
 - **Mic settings:** for C, iOS reported echo cancellation off on both routes. It didn't report noise suppression or automatic gain.
 - **Soft-start words:** no clear sign of late detection. On AirPods, Foxtrot, Sierra, Hotel and Whiskey were all slower than the median (894–1316 ms). On the speaker, three of the four were faster than it (583–701 ms) and Whiskey was close (726 ms). There is one trial per word on each route.
 
@@ -97,9 +97,10 @@ A prosign is shown as its letters with a bar over them (A̅R̅).
 
 ## Drill loop
 1. The scheduler picks a character, and it is played as a live sine tone using the Web Audio API (oscillator with a fade of about 5 ms at each end). The only audio files are the spoken answers (step 6).
-2. The answer timer starts when the character **finishes** playing.
+2. The answer timer starts when the user **hears** the character finish: the app waits out the audio route's output delay (see Step 0b).
 3. **Time to recognize (TTR) = voice onset.** A mic level meter marks when the user starts speaking:
    - The threshold is about 4× the calibrated noise floor, with an absolute minimum.
+   - The route's input delay is taken off each onset, so it marks when the user spoke, not when the app heard it.
    - The first ~120 ms after the tone are ignored, because of echo from the tone.
    - The onset must fall within the time limit (a fixed 2 s).
    - The recognizer then has a grace period of about 2.5 s to report *what* was said. The onset only counts if a matching word follows, so a cough doesn't count as an answer.
@@ -139,12 +140,12 @@ A prosign is shown as its letters with a bar over them (A̅R̅).
   - Confusions between two characters, such as V heard as "Z", stay misses.
 
 ## Time limit
-- A fixed **2 s** from the end of the tone to **voice onset**, the same for every character. It has no setting and is not shown as a number. The sweep round the CRT shows it.
-- Silence past it, or an onset after it, is a miss. 2 s is also where TTR stops earning speed credit, so a miss means "didn't know it, or too slow to count". See `docs/adr/0003-fixed-answer-limit.md`. This replaced v1's adaptive limit, which counted slowness twice.
+- A fixed **2 s** from the user hearing the tone end to **voice onset**, the same for every character. It has no setting and is not shown as a number. The sweep round the CRT shows it.
+- Silence past it, or an onset after it, is a miss. Silence is called a miss 0.3 s after the limit, because an onset just inside it can take that long to reach the app. 2 s is also where TTR stops earning speed credit, so a miss means "didn't know it, or too slow to count". See `docs/adr/0003-fixed-answer-limit.md`. This replaced v1's adaptive limit, which counted slowness twice.
 
 ## Time to recognize and strength
 - **TTR** is recorded for every correct answer that was timed by voice onset. Answers timed by recognition, when the mic level meter is unavailable, count for accuracy but have no TTR. The recognizer adds about 0.8 s, so counting them would make the user look slower than they are.
-- **Speed score** from a median TTR: 1 at 600 ms or less (instant), 0 at 2 s or more, and on a log scale in between: `ln(2000 / ttr) / ln(2000 / 600)`.
+- **Speed score** from a median TTR: 1 at 900 ms or less (instant), 0 at 2 s or more, and on a log scale in between: `ln(2000 / ttr) / ln(2000 / 900)`. Why 900 ms: `docs/adr/0004-time-to-recognize-without-device-delay.md`.
 - **Strength** of a character, 0 … 1, from its **last 10 trials**:
   - accuracy over those trials × the speed score of the median TTR of the correct ones among them. If none of them has a TTR, accuracy alone.
   - × (trials ÷ 5) while it has fewer than 5 trials, so new characters are drilled heavily first. An untried character's strength is 0.
@@ -175,10 +176,10 @@ A prosign is shown as its letters with a bar over them (A̅R̅).
 The look is a "phosphor scope": green phosphor on a dark instrument panel (amber for a miss or a warning), monospace text, and a round CRT screen as the centrepiece. The app icon and status-bar colour match: C in green dots and dashes on black (the one place Morse is drawn, see above).
 - **Home:** readouts for median TTR (over the recent trials of the characters in the lessons that are on), WPM and tone; the CRT with the title; Play; links to Stats and Settings.
 - **Session:** TX and RX lamps (lit while the tone plays and while listening for the answer), and a sweep round the CRT's edge as the timer. *After* the answer (never before), the character is shown large and the screen turns green or amber. Between trials the CRT shows a flat baseline. Then "I was right" and Play/Pause/Stop.
-- **Summary:** a terminal-style printout: number correct out of total, the session's median TTR and % instant (correct answers with TTR ≤ 600 ms), and the 3 weakest characters. A summary of each session (date, trials, accuracy, median TTR, the lessons that were on, WPM) is saved, keeping the latest 200.
+- **Summary:** a terminal-style printout: number correct out of total, the session's median TTR and % instant (correct answers with TTR ≤ 900 ms), and the 3 weakest characters. A summary of each session (date, trials, accuracy, median TTR, the lessons that were on, WPM) is saved, keeping the latest 200.
 - **Stats:**
   - A matrix of characters lit by strength (brighter = stronger), in the order letters, numbers, symbols, prosigns. Characters in lessons that are off are dimmed. Tapping one shows its accuracy, median TTR and strength in a panel above, with a Play button that sounds it once at the saved speed and tone (tapping again starts it over).
-  - Median TTR per character, against lines at 600 ms (instant) and 2 s.
+  - Median TTR per character, against lines at 900 ms (instant) and 2 s.
   - **Confusions:** which characters were said for which, from wrong answers. Each miss saves the character that was said, if any.
   - **Session trend:** accuracy and median TTR, one point per saved session summary.
 - **Settings** (saved between sessions):

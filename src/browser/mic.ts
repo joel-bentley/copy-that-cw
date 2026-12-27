@@ -2,13 +2,14 @@
 // Lifted from the Step 0 test page (spike/speech-test). Runs alongside speech recognition.
 import type { MicError, MicLevel, Unsubscribe } from '../core/device';
 import { audioContext } from './audio';
+import { routeDelay, setRouteFromMic } from './route';
 
 const CALIBRATE_MS = 600; // noise-floor calibration window
 const CALIBRATE_STEP_MS = 20;
 const FLOOR_PERCENTILE = 0.9;
 const THRESHOLD_FACTOR = 4; // onset = level above 4 × the noise floor ...
 const MIN_THRESHOLD = 0.01; // ... and never below this absolute RMS level
-const GUARD_MS = 120; // ignore the tone's echo just after it ends
+const GUARD_MS = 120; // ignore the tone's echo just after the user hears it end
 const POLL_MS = 10;
 const REARM_SILENCE_MS = 250; // after an onset, this much quiet before the next one can fire
 
@@ -47,7 +48,9 @@ export function createBrowserMic(): MicLevel {
   function tick() {
     if (!open || open.threshold === null || watchFrom === null) return;
     const now = performance.now();
-    if (now < watchFrom + GUARD_MS) return;
+    // What the meter shows now was said (or echoed) this much earlier.
+    const atMs = now - routeDelay().inputMs;
+    if (atMs < watchFrom + GUARD_MS) return;
     const loud = level(open) > open.threshold;
     if (!armed) {
       if (loud) quietSince = null;
@@ -58,7 +61,7 @@ export function createBrowserMic(): MicLevel {
     if (loud) {
       armed = false;
       quietSince = null;
-      for (const l of [...listeners]) l(now);
+      for (const l of [...listeners]) l(atMs);
     }
   }
 
@@ -101,6 +104,7 @@ export function createBrowserMic(): MicLevel {
         for (const t of stream.getTracks()) t.stop();
         return;
       }
+      setRouteFromMic(stream.getAudioTracks()[0]?.label ?? '');
       const ac = audioContext();
       const source = ac.createMediaStreamSource(stream);
       const analyser = ac.createAnalyser();

@@ -402,7 +402,7 @@ button {
   letter-spacing: 0.1em;
 }
 
-/* Median TTR chart: bars over a track, with lines at 600 ms (instant) and 2 s (the limit). */
+/* Median TTR chart: bars over a track, with lines at the instant mark and 2 s (the limit). */
 .ttr-plot {
   --char-width: 1.5rem;
   position: relative;

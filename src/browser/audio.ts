@@ -1,6 +1,7 @@
 // Browser audio adapter: Web Audio oscillator tones, and the recorded spoken answers played through Web Audio.
 import type { Audio } from '../core/device';
 import { toneSchedule } from '../core/morse';
+import { routeDelay } from './route';
 import { loadSpokenAnswers, spokenAnswerClip } from './spokenAnswers';
 
 const RAMP_S = 0.005; // ~5 ms attack/release to avoid clicks
@@ -107,9 +108,12 @@ export function createBrowserAudio(): Audio {
     loadSpokenAnswers() {
       return loadSpokenAnswers(audioContext());
     },
-    playCharacter(ch, wpm, hz) {
+    async playCharacter(ch, wpm, hz) {
       const { tones } = toneSchedule(ch, wpm);
-      return playTones(tones.map((t) => ({ startS: t.startMs / 1000, durationS: t.durationMs / 1000, hz })));
+      await playTones(tones.map((t) => ({ startS: t.startMs / 1000, durationS: t.durationMs / 1000, hz })));
+      // The oscillator has ended, but the sound is still on its way to the ear.
+      const { outputMs } = routeDelay();
+      if (outputMs > 0) await new Promise((resolve) => window.setTimeout(resolve, outputMs));
     },
     playChime() {
       // A quick rising triad (C6 E6 G6) of struck triangle-wave notes that ring out, so it

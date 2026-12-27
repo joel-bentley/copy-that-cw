@@ -7,7 +7,7 @@ import type { Storage } from './device';
 import type { AliasList } from './forms';
 import { DEFAULT_LESSONS, knownLessons } from './lessons';
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 export interface SavedSettings {
   wpm: number;
@@ -21,7 +21,7 @@ export interface SavedSettings {
 export interface Outcome {
   correct: boolean;
   /**
-   * Time to recognize: ms from tone end to voice onset, for a correct answer timed by onset.
+   * Time to recognize: ms from the user hearing the tone end to voice onset, for a correct answer timed by onset.
    * Null for a miss, and for a correct answer timed by recognition (no mic level meter).
    */
   ttrMs: number | null;
@@ -49,7 +49,7 @@ export interface IWasRightEntry {
 export interface TtrReadouts {
   /** Median TTR of the correct answers that have one; null if none. */
   medianTtrMs: number | null;
-  /** Of those answers, the percentage (0–100) at 600 ms or less (instant); null if none. */
+  /** Of those answers, the percentage (0–100) at or under the instant mark; null if none. */
   percentInstant: number | null;
 }
 
@@ -170,13 +170,16 @@ export function parseSavedState(raw: unknown): SavedState {
 }
 
 /**
- * The document if it is the current version, else null. Older versions are not converted: a
- * document from version 1 (the adaptive time limit) is ignored and the app starts from the defaults.
+ * The document in the current version's form, or null if it can't be used.
+ * - Version 2's TTRs included the device's delay, so its character stats and session summaries are
+ *   dropped; settings, alias changes and the "I was right" log are kept (docs/adr/0004).
+ * - Version 1 (the adaptive time limit) is not converted: the app starts from the defaults.
  * Later versions may add sections without bumping the version, or add a conversion here.
  */
 function currentDocument(raw: unknown): Record<string, unknown> | null {
   if (!isObject(raw)) return null;
   if (raw.version === SCHEMA_VERSION) return raw;
+  if (raw.version === 2) return { ...raw, stats: {}, sessions: [] };
   return null;
 }
 
