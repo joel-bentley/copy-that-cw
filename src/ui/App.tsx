@@ -411,6 +411,22 @@ function SettingsScreen({ progress, onBack }: { progress: Progress; onBack: () =
             onChange={(sessionMinutes) => change({ sessionMinutes })}
           />
         </section>
+        <section className="panel-section">
+          <h2>SPOKEN ANSWER</h2>
+          <button
+            role="switch"
+            aria-checked={settings.natoWords}
+            aria-describedby="nato-words-note"
+            className="lamp-toggle"
+            onClick={() => change({ natoWords: !settings.natoWords })}
+          >
+            <i className={settings.natoWords ? 'lamp on' : 'lamp'} />
+            NATO WORDS
+          </button>
+          <p className="note" id="nato-words-note">
+            After a miss, say “Kilo” instead of “K”.
+          </p>
+        </section>
         <section className="panel-section lessons">
           <h2>LICW BEGINNERS' CAROUSEL</h2>
           {LESSONS_BY_BLOCK.map(({ block, lessons }) => (
@@ -424,7 +440,7 @@ function SettingsScreen({ progress, onBack }: { progress: Progress; onBack: () =
                     key={l.id}
                     role="switch"
                     aria-checked={on}
-                    className="lesson-toggle"
+                    className="lamp-toggle"
                     disabled={locked}
                     onClick={() => toggleLesson(l.id, !on)}
                   >

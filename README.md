@@ -10,7 +10,7 @@ It's an installable web app (PWA) and works offline once loaded. It has been tes
 
 - Press **Play**. The app plays a character as a tone and listens for your answer.
 - Say the character: the letter name ("K") or the NATO word ("Kilo"), the number ("Nine" or "Niner"), the symbol name ("slash", "question mark"), or the prosign name ("end of message", "break").
-- **Right:** a short chime. **Wrong or too slow:** the app says the answer.
+- **Right:** a short chime. **Wrong or too slow:** the app says the answer. Letters are said by name ("K"), or by NATO word ("Kilo") if you turn on **NATO words** in Settings. You can answer with either, whichever you choose.
 - If the app heard you wrong, press the **I was right** button or just say **"right"** ("I was right", "that's right") before the next character.
 - You have 2 seconds to start answering. Characters you miss or are slow to recognize come up more often.
 
@@ -53,7 +53,7 @@ Pushing to `main` runs the tests, builds the app and deploys it to GitHub Pages 
 
 ### Spoken answers
 
-The clips in [src/browser/spoken-answers/](src/browser/spoken-answers/) are committed, so a normal build doesn't need to make them. To make them again, run `npm run spoken-answers`. It needs `python3` (with `venv`) and `ffmpeg`, and downloads Piper TTS and its voice on the first run.
+The clips in [src/browser/spoken-answers/](src/browser/spoken-answers/) are committed, so a normal build doesn't need to make them. To make them again, run `npm run spoken-answers`. Add `-- --missing` to make only the clips that aren't there. It needs `python3` (with `venv`) and `ffmpeg`, and downloads Piper TTS and its voice on the first run.
 
 ### Docs
 

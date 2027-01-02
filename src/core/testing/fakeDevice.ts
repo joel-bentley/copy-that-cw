@@ -13,7 +13,7 @@ import type {
 export type SoundCall =
   | { kind: 'character'; ch: string; wpm: number; hz: number }
   | { kind: 'chime' }
-  | { kind: 'spoken-answer'; ch: string };
+  | { kind: 'spoken-answer'; ch: string; natoWords: boolean };
 
 /** Let pending promise callbacks run (the engine awaits sounds and timers). */
 export function flush(): Promise<void> {
@@ -143,7 +143,7 @@ export function createFakeDevice(options: FakeDeviceOptions = {}) {
           loading = { resolve, reject };
         });
       },
-      playSpokenAnswer: (ch: string) => sound({ kind: 'spoken-answer', ch }),
+      playSpokenAnswer: (ch: string, natoWords: boolean) => sound({ kind: 'spoken-answer', ch, natoWords }),
       stop() {
         if (!playing) return;
         const { resolve } = playing;

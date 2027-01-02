@@ -85,16 +85,24 @@ const SPOKEN: Readonly<Record<string, string>> = {
   '<AR>': 'End of message', '<SK>': 'End of contact', '<BT>': 'New paragraph', '<BK>': 'Break',
 };
 
-/** The spoken answer after a miss: NATO words for letters, plain names for numbers, names for symbols and prosigns. */
-export function spokenAnswer(ch: string): string {
+/**
+ * The spoken answer after a miss: for a letter, its NATO word or its letter name ("K"), by
+ * `natoWords`; plain names for numbers, and names for symbols and prosigns, either way.
+ */
+export function spokenAnswer(ch: string, natoWords: boolean): string {
   const spoken = SPOKEN[ch];
   if (spoken) return spoken;
   const nato = NATO[ch]?.[0];
   if (!nato) throw new Error(`Unknown character ${JSON.stringify(ch)}`);
-  return nato[0].toUpperCase() + nato.slice(1);
+  return natoWords ? nato[0].toUpperCase() + nato.slice(1) : ch;
 }
 
-/** The file name of a character's spoken-answer clip, from its spoken answer: "Question mark" → "question-mark.mp3". */
-export function spokenAnswerFile(ch: string): string {
-  return `${spokenAnswer(ch).toLowerCase().replace(/[^a-z0-9]+/g, '-')}.mp3`;
+/**
+ * The file name of a character's spoken-answer clip, from its spoken answer: "Question mark" →
+ * "question-mark.mp3". A letter name's has a prefix: "K" → "letter-k.mp3".
+ */
+export function spokenAnswerFile(ch: string, natoWords: boolean): string {
+  const spoken = spokenAnswer(ch, natoWords);
+  const prefix = spoken === ch ? 'letter-' : '';
+  return `${prefix}${spoken.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.mp3`;
 }

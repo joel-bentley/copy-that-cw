@@ -17,12 +17,15 @@ export interface EngineSettings {
   lessons: readonly string[];
   /** Session length on the session clock (paused time doesn't count). */
   sessionLengthMs: number;
+  /** Whether a letter's spoken answer is its NATO word rather than its letter name. */
+  natoWords: boolean;
 }
 
 export const DEFAULT_SETTINGS: EngineSettings = {
   wpm: 30,
   toneHz: 700,
   lessons: DEFAULT_LESSONS,
+  natoWords: false,
   sessionLengthMs: 5 * 60_000,
 };
 
@@ -172,6 +175,7 @@ export function createSessionEngine({
       wpm: saved.wpm,
       toneHz: saved.toneHz,
       lessons: saved.lessons,
+      natoWords: saved.natoWords,
       sessionLengthMs: saved.sessionMinutes * 60_000,
       ...partial,
     };
@@ -301,7 +305,7 @@ export function createSessionEngine({
     if (correct) {
       await audio.playChime();
     } else {
-      await audio.playSpokenAnswer(ch);
+      await audio.playSpokenAnswer(ch, settings.natoWords);
     }
     if (s !== session) return;
     if (chimeAfterAnswer) {

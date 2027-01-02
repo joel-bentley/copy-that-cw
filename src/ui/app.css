@@ -630,7 +630,7 @@ button {
 .lesson-block + .lesson-block {
   margin-top: 0.4rem;
 }
-.lesson-toggle {
+.lamp-toggle {
   background: var(--panel);
   border: 1px solid var(--edge);
   border-radius: 8px;
@@ -643,14 +643,14 @@ button {
   gap: 0.5rem;
   text-align: left;
 }
-.lesson-toggle .lamp {
+.lamp-toggle .lamp {
   margin: 0;
   flex: none;
 }
-.lesson-toggle[aria-checked='true'] {
+.lamp-toggle[aria-checked='true'] {
   color: var(--phosphor);
 }
-.lesson-toggle:disabled {
+.lamp-toggle:disabled {
   cursor: not-allowed;
 }
 .panel-section {

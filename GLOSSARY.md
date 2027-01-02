@@ -21,8 +21,16 @@ A trial scored as not correct: either a wrong answer or a timeout.
 _Avoid_: Error, failure
 
 **Spoken answer**:
-The played character said aloud after a miss: the NATO word for a letter, the plain name for a number ("Nine", not "Niner"), the name for a symbol.
+The played character said aloud after a miss: for a letter, its letter name or its NATO word, whichever the user has chosen (the letter name by default); the plain name for a number ("Nine", not "Niner"); the name for a symbol or prosign. The choice doesn't affect what the user may say: both are always accepted.
 _Avoid_: Correction, spoken correction
+
+**Letter name**:
+What a letter is ordinarily called: "K", "Zee".
+_Avoid_: Plain name (that is for numbers)
+
+**NATO word**:
+The word that stands for a letter in the NATO spelling alphabet: "Kilo", "Zulu".
+_Avoid_: Phonetic, phonetic spelling
 
 **Correction**:
 A miss the user overturned during its overturn window, either by pressing "I was right" or by saying "right", logged together with what the recognizer heard. Both ways make the same correction.

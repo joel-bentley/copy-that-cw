@@ -5,15 +5,18 @@ import { ALL_CHARACTERS, spokenAnswerFile } from '../core/forms';
 
 // The recorded spoken answers, made by scripts/spoken-answers.ts and committed.
 const dir = join(import.meta.dirname, 'spoken-answers');
-const characters = ALL_CHARACTERS;
+const files = new Set([true, false].flatMap((nato) => ALL_CHARACTERS.map((ch) => spokenAnswerFile(ch, nato))));
 
 describe('spoken-answer clips', () => {
-  it.each(characters)('%s has a clip', (ch) => {
-    expect(existsSync(join(dir, spokenAnswerFile(ch))), spokenAnswerFile(ch)).toBe(true);
+  it('covers the letter names, the NATO words and the other characters', () => {
+    expect(files.size).toBe(26 + 44);
+  });
+
+  it.each([...files])('%s exists', (file) => {
+    expect(existsSync(join(dir, file))).toBe(true);
   });
 
   it('has no clip for a character that is not in play', () => {
-    const expected = new Set(characters.map(spokenAnswerFile));
-    expect(readdirSync(dir).filter((f) => f.endsWith('.mp3') && !expected.has(f))).toEqual([]);
+    expect(readdirSync(dir).filter((f) => f.endsWith('.mp3') && !files.has(f))).toEqual([]);
   });
 });

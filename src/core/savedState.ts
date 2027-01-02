@@ -15,6 +15,8 @@ export interface SavedSettings {
   sessionMinutes: number;
   /** Carousel lesson ids that are on, in course order. At least one. */
   lessons: string[];
+  /** Whether a letter's spoken answer is its NATO word ("Kilo") rather than its letter name ("K"). */
+  natoWords: boolean;
 }
 
 /** One scored trial for a character. */
@@ -107,6 +109,7 @@ export function changeSettings(settings: SavedSettings, change: Partial<SavedSet
     const lessons = knownLessons(change.lessons);
     if (lessons.length > 0) next.lessons = lessons;
   }
+  if (typeof change.natoWords === 'boolean') next.natoWords = change.natoWords;
   return next;
 }
 
@@ -118,7 +121,7 @@ export function canTurnOffLesson(settings: SavedSettings, lesson: string): boole
 export function defaultSavedState(): SavedState {
   return {
     version: SCHEMA_VERSION,
-    settings: { wpm: 30, toneHz: 700, sessionMinutes: 5, lessons: [...DEFAULT_LESSONS] },
+    settings: { wpm: 30, toneHz: 700, sessionMinutes: 5, lessons: [...DEFAULT_LESSONS], natoWords: false },
     stats: {},
     iWasRightLog: [],
     sessions: [],
@@ -193,6 +196,7 @@ function parseSettings(raw: unknown, d: SavedSettings): SavedSettings {
     toneHz: inRange(raw.toneHz, SETTING_RANGES.toneHz.min, SETTING_RANGES.toneHz.max, d.toneHz),
     sessionMinutes: inRange(raw.sessionMinutes, SETTING_RANGES.sessionMinutes.min, SETTING_RANGES.sessionMinutes.max, d.sessionMinutes),
     lessons: lessons.length > 0 ? lessons : d.lessons,
+    natoWords: typeof raw.natoWords === 'boolean' ? raw.natoWords : d.natoWords,
   };
 }
 

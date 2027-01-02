@@ -156,9 +156,9 @@ describe('session engine: core drill loop', () => {
     device.recognizer.emit(9, 'um Delta');
     expect(engine.getView()).toMatchObject({ phase: 'feedback', answer: { character: 'B', correct: false } });
 
-    expect(device.audio.playing).toEqual({ kind: 'spoken-answer', ch: 'B' });
+    expect(device.audio.playing).toEqual({ kind: 'spoken-answer', ch: 'B', natoWords: false });
     await device.audio.finish(); // the spoken answer
-    expect(soundsSince(device, before)).toEqual([{ kind: 'spoken-answer', ch: 'B' }]);
+    expect(soundsSince(device, before)).toEqual([{ kind: 'spoken-answer', ch: 'B', natoWords: false }]);
 
     // A later correction in the same breath doesn't change anything.
     device.recognizer.emit(9, 'um Delta Bravo');
@@ -170,7 +170,7 @@ describe('session engine: core drill loop', () => {
     engine.play();
     const ch = await nextTrial(device);
     await device.clock.advance(TIMEOUT_MS);
-    expect(device.audio.playing).toEqual({ kind: 'spoken-answer', ch });
+    expect(device.audio.playing).toEqual({ kind: 'spoken-answer', ch, natoWords: false });
     const before = device.audio.calls.length;
 
     await device.clock.advance(10_000); // a long spoken answer
@@ -192,7 +192,7 @@ describe('session engine: core drill loop', () => {
       engine.play();
       await trialFor(device, ch);
       await device.clock.advance(TIMEOUT_MS);
-      expect(device.audio.playing).toEqual({ kind: 'spoken-answer', ch });
+      expect(device.audio.playing).toEqual({ kind: 'spoken-answer', ch, natoWords: false });
     }
   });
 
@@ -207,9 +207,9 @@ describe('session engine: core drill loop', () => {
 
     await device.clock.advance(1);
     expect(engine.getView()).toMatchObject({ phase: 'feedback', answer: { character: ch, correct: false } });
-    expect(device.audio.playing).toEqual({ kind: 'spoken-answer', ch });
+    expect(device.audio.playing).toEqual({ kind: 'spoken-answer', ch, natoWords: false });
     await device.audio.finish();
-    expect(soundsSince(device, before)).toEqual([{ kind: 'spoken-answer', ch }]);
+    expect(soundsSince(device, before)).toEqual([{ kind: 'spoken-answer', ch, natoWords: false }]);
   });
 
   it('moves on to the next character automatically after feedback', async () => {
@@ -895,7 +895,7 @@ describe('session engine: voice-onset timing', () => {
 
     await device.clock.advance(1);
     expect(engine.getView()).toMatchObject({ phase: 'feedback', answer: { character: ch, correct: false } });
-    expect(device.audio.playing).toEqual({ kind: 'spoken-answer', ch });
+    expect(device.audio.playing).toEqual({ kind: 'spoken-answer', ch, natoWords: false });
   });
 
   it('a cough early in the window does not cut the time limit short', async () => {
@@ -1235,7 +1235,7 @@ describe('session engine: fixed answer limit', () => {
     expect(engine.getView()).toMatchObject({ phase: 'listening', answer: null });
     await device.clock.advance(1);
     expect(engine.getView()).toMatchObject({ phase: 'feedback', answer: { character: ch, correct: false } });
-    expect(device.audio.playing).toEqual({ kind: 'spoken-answer', ch });
+    expect(device.audio.playing).toEqual({ kind: 'spoken-answer', ch, natoWords: false });
   });
 
   it('the limit and the sweep are 2 s on every trial, whatever the earlier answers were', async () => {
@@ -1405,6 +1405,7 @@ describe('session engine: saved state', () => {
     const before = missed === 'K' ? saved.stats.K.recent : [];
     expect(device.storage.doc).toEqual({
       ...saved,
+      settings: { ...saved.settings, natoWords: false }, // saved before there was a choice
       stats: { ...saved.stats, [missed]: { recent: [...before, { correct: false, ttrMs: null, atMs }] } },
     });
   });
@@ -1419,7 +1420,7 @@ describe('session engine: saved state', () => {
       aliases: { added: { '6': ['sicks'] }, removed: {} },
     };
     const progress = savedProgress(old);
-    expect(progress.getSettings()).toEqual({ wpm: 30, toneHz: 700, sessionMinutes: 5, lessons: ['BC1.1'] });
+    expect(progress.getSettings()).toEqual({ wpm: 30, toneHz: 700, sessionMinutes: 5, lessons: ['BC1.1'], natoWords: false });
     expect(progress.characterStats().every((s) => !s.tried)).toBe(true);
     expect(progress.activeAliases()['6'] ?? []).not.toContain('sicks');
 
@@ -1443,7 +1444,7 @@ describe('session engine: saved state', () => {
     };
     const device = createFakeDevice({ saved: old });
     const { engine, progress } = createCore({ device });
-    expect(progress.getSettings()).toEqual(old.settings);
+    expect(progress.getSettings()).toEqual({ ...old.settings, natoWords: false });
     expect(progress.activeAliases()['6']).toContain('sicks');
     expect(progress.characterStats().every((s) => !s.tried)).toBe(true);
     expect(progress.sessionSummaries()).toEqual([]);
@@ -1454,6 +1455,7 @@ describe('session engine: saved state', () => {
     expect(device.storage.doc).toEqual({
       ...old,
       version: 3,
+      settings: { ...old.settings, natoWords: false },
       stats: { [ch]: { recent: [{ correct: true, ttrMs: null, atMs: device.clock.wallMs() }] } },
       sessions: [],
     });
@@ -1465,7 +1467,7 @@ describe('session engine: saved state', () => {
     ['an unknown schema version', { version: 99 }],
   ])('starts from the defaults when the saved document has %s', (_, saved) => {
     const progress = savedProgress(saved);
-    expect(progress.getSettings()).toEqual({ wpm: 30, toneHz: 700, sessionMinutes: 5, lessons: ['BC1.1'] });
+    expect(progress.getSettings()).toEqual({ wpm: 30, toneHz: 700, sessionMinutes: 5, lessons: ['BC1.1'], natoWords: false });
     expect(progress.characterStats().every((s) => !s.tried)).toBe(true);
   });
 
@@ -1475,7 +1477,7 @@ describe('session engine: saved state', () => {
       settings: 'loud',
       stats: { K: { recent: [{ correct: true, ttrMs: 800, atMs: 1 }, { correct: 'yes' }] } },
     });
-    expect(progress.getSettings()).toEqual({ wpm: 30, toneHz: 700, sessionMinutes: 5, lessons: ['BC1.1'] });
+    expect(progress.getSettings()).toEqual({ wpm: 30, toneHz: 700, sessionMinutes: 5, lessons: ['BC1.1'], natoWords: false });
     expect(progress.characterStats().find((s) => s.character === 'K')).toMatchObject({ tried: true, accuracy: 1 });
   });
 
@@ -2043,7 +2045,7 @@ describe('session engine: saying "right"', () => {
     const ch = await miss(device);
     device.recognizer.emit(0, 'I was right');
     expect(engine.getView()).toMatchObject({ answer: { character: ch, correct: true }, iWasRightAvailable: false });
-    expect(device.audio.playing).toEqual({ kind: 'spoken-answer', ch });
+    expect(device.audio.playing).toEqual({ kind: 'spoken-answer', ch, natoWords: false });
 
     await device.audio.finish();
     expect(device.audio.playing).toEqual({ kind: 'chime' });
@@ -2223,7 +2225,7 @@ describe('session engine: settings', () => {
     engine.closeSummary();
 
     expect(progress.changeSettings({ wpm: 25, toneHz: 450, sessionMinutes: 1 })).toMatchObject({ wpm: 25, toneHz: 450, sessionMinutes: 1 });
-    expect(progress.getSettings()).toEqual({ wpm: 25, toneHz: 450, sessionMinutes: 1, lessons: ['BC1.1'] });
+    expect(progress.getSettings()).toEqual({ wpm: 25, toneHz: 450, sessionMinutes: 1, lessons: ['BC1.1'], natoWords: false });
     const startedMs = device.clock.now();
     engine.play();
     await untilTone(device);
@@ -2234,15 +2236,54 @@ describe('session engine: settings', () => {
     expect(lengthMs).toBeLessThan(75_000);
 
     const reloaded = savedProgress(device.storage.doc);
-    expect(reloaded.getSettings()).toEqual({ wpm: 25, toneHz: 450, sessionMinutes: 1, lessons: ['BC1.1'] });
+    expect(reloaded.getSettings()).toEqual({ wpm: 25, toneHz: 450, sessionMinutes: 1, lessons: ['BC1.1'], natoWords: false });
   });
 
   it('keeps numbers within their ranges', () => {
     const { progress } = setup();
     expect(progress.changeSettings({ wpm: 99, toneHz: 50, sessionMinutes: 0 })).toEqual({
-      wpm: 40, toneHz: 400, sessionMinutes: 1, lessons: ['BC1.1'],
+      wpm: 40, toneHz: 400, sessionMinutes: 1, lessons: ['BC1.1'], natoWords: false,
     });
     expect(progress.changeSettings({ wpm: 2, toneHz: 5000, sessionMinutes: 45 })).toMatchObject({ wpm: 20, toneHz: 1000, sessionMinutes: 30 });
+  });
+
+  it('a letter is said by its letter name by default, including for settings saved before there was a choice', async () => {
+    for (const saved of [undefined, savedWith({})]) {
+      const device = createFakeDevice({ saved });
+      const { engine, progress } = createCore({ device });
+      expect(progress.getSettings().natoWords).toBe(false);
+      engine.play();
+      const ch = await nextTrial(device);
+      await device.clock.advance(TIMEOUT_MS);
+      expect(device.audio.playing).toEqual({ kind: 'spoken-answer', ch, natoWords: false });
+    }
+  });
+
+  it('with NATO words turned on, a letter is said by its NATO word from the next session, and the choice is saved', async () => {
+    const { device, engine, progress } = setup();
+    progress.changeSettings({ natoWords: true });
+    engine.play();
+    const ch = await nextTrial(device);
+    await device.clock.advance(TIMEOUT_MS);
+    expect(device.audio.playing).toEqual({ kind: 'spoken-answer', ch, natoWords: true });
+
+    expect(savedProgress(device.storage.doc).getSettings().natoWords).toBe(true);
+    expect(progress.changeSettings({ natoWords: false }).natoWords).toBe(false);
+  });
+
+  it('falls back to letter names if the saved choice is unreadable', () => {
+    expect(savedProgress(savedWith({ natoWords: 'yes' })).getSettings().natoWords).toBe(false);
+  });
+
+  it.each([true, false])('accepts both the letter name and the NATO word as an answer, with NATO words %s', async (natoWords) => {
+    for (const forms of [NATO, NAMES]) {
+      const { device, engine, progress } = setup();
+      progress.changeSettings({ natoWords });
+      engine.play();
+      const ch = await nextTrial(device);
+      device.recognizer.emit(0, forms[ch]);
+      expect(engine.getView().answer).toMatchObject({ character: ch, correct: true });
+    }
   });
 });
 
@@ -2315,7 +2356,7 @@ describe('session engine: numbers and symbols', () => {
     engine.play();
     await trialFor(device, ch);
     await device.clock.advance(TIMEOUT_MS);
-    expect(device.audio.playing).toEqual({ kind: 'spoken-answer', ch });
+    expect(device.audio.playing).toEqual({ kind: 'spoken-answer', ch, natoWords: false });
   });
 });
 
@@ -2503,7 +2544,7 @@ describe('progress: Home median TTR', () => {
 describe('session engine: reset progress', () => {
   const saved = {
     version: 3,
-    settings: { wpm: 25, toneHz: 700, sessionMinutes: 10, lessons: ['BC1.1', 'BC2.2'] },
+    settings: { wpm: 25, toneHz: 700, sessionMinutes: 10, lessons: ['BC1.1', 'BC2.2'], natoWords: true },
     stats: { K: { recent: [{ correct: true, ttrMs: 800, atMs: 1 }] } },
     iWasRightLog: [{ heard: 'sticks', character: '6', atMs: 1234 }],
     sessions: [{ startMs: 1, trials: 4, correct: 3, medianTtrMs: 800, percentInstant: 25, lessons: ['BC1.1'], wpm: 25 }],
@@ -2703,7 +2744,7 @@ describe('session engine: prosigns', () => {
       await trialFor(device, target);
       device.recognizer.emit(500 + i, 'Alfa Romeo'); // names A: a miss
       expect(engine.getView().answer).toMatchObject({ character: target, correct: false });
-      expect(device.audio.playing).toEqual({ kind: 'spoken-answer', ch: target });
+      expect(device.audio.playing).toEqual({ kind: 'spoken-answer', ch: target, natoWords: false });
       await device.audio.finish();
     }
   });

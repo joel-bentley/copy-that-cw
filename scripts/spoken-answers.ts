@@ -1,7 +1,8 @@
-// Makes the spoken-answer clips: one MP3 per character, saying its spoken answer, in
-// src/browser/spoken-answers/. The clips are committed, so the build doesn't need this script.
+// Makes the spoken-answer clips: one MP3 per spoken answer (letters have two: the letter name
+// and the NATO word), in src/browser/spoken-answers/. The clips are committed, so the build doesn't need this script.
 //
-//   npm run spoken-answers
+//   npm run spoken-answers                 makes every clip again
+//   npm run spoken-answers -- --missing    makes only the clips that aren't there (delete one to redo it)
 //
 // Needs python3 (with venv) and ffmpeg. Piper TTS and its en_US-amy-medium voice are downloaded
 // into .cache/spoken-answers/ (git-ignored) on the first run.
@@ -36,10 +37,12 @@ const LIMIT = 0.8;
 /**
  * What Piper is given in place of the spoken answer, where it says the word wrong: a spelling,
  * or espeak phonemes in [[ ]]. For Piper only: the app's spoken answers (`spokenAnswer()`) don't
- * change.
+ * change. Keyed by spoken answer.
  */
 const PIPER_SPELLING: Readonly<Record<string, string>> = {
-  R: '[[ ɹˈoʊmiːoʊ ]]', // "Romeo" came out as "Romeho"
+  Romeo: '[[ ɹˈoʊmiːoʊ ]]', // "Romeo" came out as "Romeho"
+  V: '[[ vːˈiː ]]', // a longer "v": it could be mistaken for "B"
+  Z: '[[ zːˈiː ]]', // a longer "z": it could be mistaken for "C"
 };
 
 function run(cmd: string, args: string[], input?: string): string {
@@ -102,13 +105,19 @@ async function main() {
   rmSync(work, { recursive: true, force: true });
   mkdirSync(work, { recursive: true });
   mkdirSync(OUT_DIR, { recursive: true });
-  for (const f of readdirSync(OUT_DIR)) if (f.endsWith('.mp3')) rmSync(join(OUT_DIR, f));
+  const onlyMissing = process.argv.includes('--missing');
+  if (!onlyMissing) for (const f of readdirSync(OUT_DIR)) if (f.endsWith('.mp3')) rmSync(join(OUT_DIR, f));
 
-  for (const ch of ALL_CHARACTERS) {
-    const text = `${PIPER_SPELLING[ch] ?? spokenAnswer(ch)}.`;
-    const raw = join(work, `${ch.codePointAt(0)}-raw.wav`);
-    const trimmed = join(work, `${ch.codePointAt(0)}-trimmed.wav`);
-    const out = join(OUT_DIR, spokenAnswerFile(ch));
+  // File name → spoken answer. Only letters differ between the two, so the rest appear once.
+  const clips = new Map(
+    [true, false].flatMap((nato) => ALL_CHARACTERS.map((ch) => [spokenAnswerFile(ch, nato), spokenAnswer(ch, nato)] as const)),
+  );
+  for (const [file, spoken] of clips) {
+    const out = join(OUT_DIR, file);
+    if (onlyMissing && existsSync(out)) continue;
+    const text = `${PIPER_SPELLING[spoken] ?? spoken}.`;
+    const raw = join(work, `${file}-raw.wav`);
+    const trimmed = join(work, `${file}-trimmed.wav`);
     run(bin, ['-m', model, '-f', raw], text);
     run('ffmpeg', ['-hide_banner', '-y', '-i', raw, '-af', TRIM, trimmed]);
     // A gain to the target, with a limiter catching the peaks it pushes too high. The limiter takes
@@ -125,9 +134,9 @@ async function main() {
       if (Math.abs(after.lufs - TARGET_LUFS) <= TOLERANCE_LU) break;
       gain += TARGET_LUFS - after.lufs;
     }
-    if (Math.abs(after.lufs - TARGET_LUFS) > TOLERANCE_LU) throw new Error(`${ch}: ${after.lufs} LUFS, off target`);
+    if (Math.abs(after.lufs - TARGET_LUFS) > TOLERANCE_LU) throw new Error(`${file}: ${after.lufs} LUFS, off target`);
     console.log(
-      `${ch.padEnd(2)} ${JSON.stringify(text).padEnd(16)} → ${spokenAnswerFile(ch).padEnd(18)}` +
+      `${JSON.stringify(text).padEnd(18)} → ${file.padEnd(18)}` +
         ` ${after.lufs.toFixed(1)} LUFS, true peak ${after.peak.toFixed(1)} dBTP, gain ${gain.toFixed(1)} dB`,
     );
   }

@@ -20,13 +20,16 @@ export interface Audio {
   /** The "correct" chime. Resolves when finished. */
   playChime(): Promise<void>;
   /**
-   * Fetch and decode the spoken answers (a recorded clip per character). Resolves once they are
-   * ready; rejects if they couldn't be loaded. Once loaded they stay loaded, and a later call
+   * Fetch and decode the spoken answers (recorded clips: both the letter names and the NATO words).
+   * Resolves once they are ready; rejects if they couldn't be loaded. Once loaded they stay loaded, and a later call
    * resolves at once. Call after `prepare()`.
    */
   loadSpokenAnswers(): Promise<void>;
-  /** Play a character's spoken answer (its recorded clip). Resolves when it has finished. */
-  playSpokenAnswer(ch: string): Promise<void>;
+  /**
+   * Play a character's spoken answer (its recorded clip): for a letter, its NATO word or its
+   * letter name, by `natoWords`. Resolves when it has finished.
+   */
+  playSpokenAnswer(ch: string, natoWords: boolean): Promise<void>;
   /** Silence everything now (tones, chime and spoken answers). Pending play promises resolve. */
   stop(): void;
 }

@@ -110,8 +110,8 @@ A prosign is shown as its letters with a bar over them (A̅R̅).
    - A final result for an earlier result, with no interim results in this trial, is a late leftover and is ignored.
    - The first new partial result that names a character ends the trial: correct if it is the played character, wrong if it is any other character.
 5. **Correct:** a short chime generated with Web Audio: a quick rising triad (C6, E6, G6) of struck triangle-wave notes that ring out, about 0.4 s. It is meant to sound nothing like a Morse element, which is a flat sine tone.
-6. **Wrong or timeout:** the spoken answer plays straight away: a recording of the character's name ("Bravo", "Nine", "Question mark"), played through Web Audio. The character is **not** replayed. The next trial waits until the spoken answer has finished.
-   - One clip per character, made with Piper TTS and its `en_US-amy-medium` voice (see ADR 0002) by `scripts/spoken-answers.ts` (`npm run spoken-answers`). The clips are committed in `src/browser/spoken-answers/`, so the build doesn't need Piper.
+6. **Wrong or timeout:** the spoken answer plays straight away: a recording of the character's name ("B", or "Bravo" with NATO words turned on in Settings; "Nine"; "Question mark"), played through Web Audio. The character is **not** replayed. The next trial waits until the spoken answer has finished.
+   - One clip per character, and two for a letter (letter name and NATO word), made with Piper TTS and its `en_US-amy-medium` voice (see ADR 0002) by `scripts/spoken-answers.ts` (`npm run spoken-answers`). The clips are committed in `src/browser/spoken-answers/`, so the build doesn't need Piper.
    - Each clip is trimmed of silence and evened out to about -15.5 LUFS, about as loud as the tone. Mono, 22.05 kHz, 48 kbps MP3.
    - Where Piper says a word wrong, the script gives Piper a different spelling, or the phonemes to say. The spoken answer itself doesn't change.
 7. After a miss comes its **overturn window**, from the miss until the next character starts. During it, an **"I was right"** button shows, and **saying "right"** does the same (anywhere in what is said: "right", "I was right", "that's right"). Repeating the character, or any other word, doesn't. Either way, the result changes to correct. The correction is logged on the device without telling the user. What the recognizer heard is never shown during a drill.
@@ -130,7 +130,7 @@ A prosign is shown as its letters with a bar over them (A̅R̅).
 - **Prosigns, by name only:** ‹AR› end of message / end of text · ‹SK› end of contact / end of call · ‹BT› new paragraph / equals / equals sign · ‹BK› break.
   - The letter pairs ("A R", "Alfa Romeo") are not accepted. The first letter would end the trial as a miss before the second was heard.
   - "End of transmission" is not accepted, because people use it for both ‹AR› and ‹SK›.
-- The spoken answer uses NATO words for letters, plain names for numbers ("Nine", not "Niner"), "period", "comma", "slash", "question mark" for punctuation, and "End of message", "End of contact", "New paragraph", "Break" for the prosigns. The NATO number words are still accepted as answers.
+- The spoken answer uses the letter name for letters ("K", "Zee"), or the NATO word if NATO words are turned on in Settings, plain names for numbers ("Nine", not "Niner"), "period", "comma", "slash", "question mark" for punctuation, and "End of message", "End of contact", "New paragraph", "Break" for the prosigns. The NATO number words are still accepted as answers. The setting only changes what the app says: letter names and NATO words are both accepted either way.
 - The recognizer also returns symbols and digits directly ("?", "/", "9"). Those are accepted.
 - **Mishearing aliases:** common misrecognitions are accepted for a character, but only if they are not another character's answer.
   - The built-in list, from the Step 0 tests: sticks → 6 · fist / feist / ice → 5 · flash / lash → / · stephen / steuben → 7 · tengo → T · diner → 9 · deal → D · or → 4.
@@ -186,6 +186,7 @@ The look is a "phosphor scope": green phosphor on a dark instrument panel (amber
 - **Settings** (saved between sessions):
   - Character speed: 20–40 WPM, default 30
   - Tone: 400–1000 Hz, default 700
+  - Spoken answer: a "NATO words" switch, default off. Off says a letter's letter name after a miss, on says its NATO word.
   - Session length: 1–30 min, default 5
   - Carousel lessons, under the heading "LICW Beginners' Carousel": 15 toggles, a BC1 block and a BC2 block, each labelled with its characters ("BC2.5 · A̅R̅ S̅K̅ B̅T̅"). Default BC1.1 only, and at least one must stay on.
   - Accepted mishearings (aliases), listed by character, each removable, plus suggestions from "I was right" to add

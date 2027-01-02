@@ -122,8 +122,8 @@ export function createBrowserAudio(): Audio {
         [1047, 1319, 1568].map((hz, i) => playStruck({ startS: i * 0.06, hz, decayS: 0.3, peak: 0.18 })),
       ).then(() => undefined);
     },
-    playSpokenAnswer(ch) {
-      const buffer = spokenAnswerClip(ch);
+    playSpokenAnswer(ch, natoWords) {
+      const buffer = spokenAnswerClip(ch, natoWords);
       if (!buffer) return Promise.resolve(); // not loaded: the engine never plays before they are
       const ac = audioContext();
       const src = ac.createBufferSource();
