@@ -240,6 +240,11 @@ button {
   letter-spacing: 0.3em;
   font-size: 0.75rem;
 }
+/* Bigger text in the line box of 0.75rem text, so the title above keeps its place. */
+.crt-text h1 + p {
+  font-size: 0.95rem;
+  line-height: 1.125rem;
+}
 .crt-text .status {
   font-size: 1.6rem;
   color: var(--phosphor);
@@ -278,7 +283,7 @@ button {
   font-size: 5.5rem;
 }
 
-/* Idle baseline: a flat line, never a character */
+/* The line on Home, with a faint "CQ" waveform: decoration only */
 .baseline {
   position: absolute;
   left: 8%;
@@ -286,8 +291,6 @@ button {
   height: 22%;
   top: 60%;
   overflow: visible;
-  opacity: 0.6;
-  animation: jitter 0.18s steps(2) infinite;
 }
 .baseline path {
   fill: none;
@@ -295,11 +298,10 @@ button {
   stroke-width: 1.2;
   vector-effect: non-scaling-stroke;
   filter: drop-shadow(0 0 3px var(--phosphor));
+  opacity: 0.6;
 }
-@keyframes jitter {
-  50% {
-    transform: translateY(1px);
-  }
+.baseline .bursts {
+  opacity: 0.35;
 }
 
 /* Buttons */
@@ -738,7 +740,6 @@ button {
 
 @media (prefers-reduced-motion: reduce) {
   .status,
-  .baseline,
   .answer > span,
   .printout span,
   .printout .cursor {

@@ -2,7 +2,7 @@
 
 A personal app for learning **Instant Character Recognition (ICR)** of Morse code: knowing each character from its sound straight away, without counting dits and dahs. It plays one character, you say what it was, and it tells you whether you were right. Built for a small number of users (the author and a few friends). Keeping it simple is a requirement: few settings and no accounts.
 
-**Morse is only ever heard.** The app never shows a character as dits and dahs (no traces, charts or dot-and-dash text). The app icon is the one exception. A visual pattern becomes a step the learner goes through before recognizing the character, and that slows ICR. Where a character needs a reference, the app plays it.
+**Morse is only ever heard.** The app never shows a character as dits and dahs (no traces, charts or dot-and-dash text). The only exceptions are the app icon and the "CQ" sound waveform on Home: both are decoration, never shown while learning a character. A visual pattern becomes a step the learner goes through before recognizing the character, and that slows ICR. Where a character needs a reference, the app plays it.
 
 ## Platform & stack
 - **Installable web app (PWA)**, mainly for **iPhone Safari (iOS 26) with Bluetooth AirPods**. Chrome on an Android tablet is a secondary target.
@@ -173,9 +173,9 @@ A prosign is shown as its letters with a bar over them (A̅R̅).
 - If the recognizer stops on its own (routine in Chrome; it didn't happen on iOS in testing), it restarts quietly. After about 3 failures in a row, the app pauses and shows a message such as "Speech recognition stopped – check connection, then press Play".
 
 ## Screens
-The look is a "phosphor scope": green phosphor on a dark instrument panel (amber for a miss or a warning), monospace text, and a round CRT screen as the centrepiece. The app icon and status-bar colour match: C in green dots and dashes on black (the one place Morse is drawn, see above).
-- **Home:** readouts for median TTR (over the recent trials of the characters in the lessons that are on), WPM and tone; the CRT with the title; Play; links to Stats and Settings.
-- **Session:** TX and RX lamps (lit while the tone plays and while listening for the answer), and a sweep round the CRT's edge as the timer. *After* the answer (never before), the character is shown large and the screen turns green or amber. Between trials the CRT shows a flat baseline. Then "I was right" and Play/Pause/Stop.
+The look is a "phosphor scope": green phosphor on a dark instrument panel (amber for a miss or a warning), monospace text, and a round CRT screen as the centrepiece. The app icon and status-bar colour match: C in green dots and dashes on black (one of the two places Morse is drawn, see above).
+- **Home:** readouts for median TTR (over the recent trials of the characters in the lessons that are on), WPM and tone; the CRT with the title, above a line carrying a faint, still "CQ" waveform; Play; links to Stats and Settings.
+- **Session:** TX and RX lamps (lit while the tone plays and while listening for the answer), and a sweep round the CRT's edge as the timer. *After* the answer (never before), the character is shown large and the screen turns green or amber. Then "I was right" and Play/Pause/Stop.
 - **Summary:** a terminal-style printout: number correct out of total, the session's median TTR and % instant (correct answers with TTR ≤ 900 ms), and the 3 weakest characters. A summary of each session (date, trials, accuracy, median TTR, the lessons that were on, WPM) is saved, keeping the latest 200.
 - **Top bar** (Stats and Settings): fixed at the top while the page scrolls, with a `‹` back button on the left and a small centred title. The layout is iOS's; the look is the app's own. Each of these screens is a browser history entry, so the iOS edge swipe, Android's back and a browser's back button also return to Home. The address doesn't change, and a reload stays on the same screen.
 - **Stats:**

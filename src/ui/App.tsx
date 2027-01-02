@@ -3,6 +3,7 @@ import type { ScreenHistory } from '../browser/screenHistory';
 import type { Core } from '../core/app';
 import type { Problem, SessionEngine, Summary, ViewState } from '../core/engine';
 import { LESSON_BLOCKS, LESSONS, type Lesson } from '../core/lessons';
+import { morseCode } from '../core/morse';
 import type { CharacterProgress, Progress, TrendPoint } from '../core/progress';
 import { SETTING_RANGES, type SavedSettings } from '../core/savedState';
 import type { CharacterReport } from '../core/stats';
@@ -47,11 +48,51 @@ function Readouts({ items }: { items: [label: string, value: string | boolean][]
   );
 }
 
-/** The CRT's idle baseline: a flat line that never forms a character (Morse is only ever heard). */
+/**
+ * "CQ" as bursts of tone on a flat line, in the baseline's viewBox units. Dah = 3 dits, gap between
+ * elements = 1 dit, gap between letters = 3 dits. A real tone has far too many cycles to draw.
+ */
+function cqWaveform() {
+  const y = 22;
+  const dit = 2.7;
+  const amplitude = 5.4;
+  const cyclesPerDit = 3;
+  const samplesPerDit = 36;
+  const edge = 0.3; // how long a burst takes to rise and fall, in dits
+  const lengths = ['C', 'Q'].map((ch) => [...morseCode(ch)].map((s) => (s === '.' ? 1 : 3)));
+  const total = lengths.reduce((n, l) => n + l.reduce((m, len) => m + len, 0) + l.length - 1, 0) + 3;
+  let x = (100 - total * dit) / 2;
+  let line = 'M0 ' + y;
+  let bursts = '';
+  for (const letter of lengths) {
+    for (const len of letter) {
+      line += ` H${x.toFixed(2)}`;
+      bursts += `M${x.toFixed(2)} ${y}`;
+      for (let i = 1; i <= len * samplesPerDit; i++) {
+        const t = i / samplesPerDit;
+        const envelope = Math.min(1, t / edge, (len - t) / edge);
+        const dy = amplitude * envelope * Math.sin(2 * Math.PI * cyclesPerDit * t);
+        bursts += `L${(x + t * dit).toFixed(2)} ${(y - dy).toFixed(2)}`;
+      }
+      x += len * dit;
+      line += ` M${x.toFixed(2)} ${y}`;
+      x += dit;
+    }
+    x += 2 * dit;
+  }
+  return { line: line + ' H100', bursts };
+}
+const CQ_WAVEFORM = cqWaveform();
+
+/**
+ * The line on Home's CRT, with "CQ" on it as a sound waveform. Only decoration: everywhere else,
+ * Morse is only ever heard (see DESIGN.md).
+ */
 function Baseline() {
   return (
     <svg className="baseline" viewBox="0 0 100 30" preserveAspectRatio="none" aria-hidden="true">
-      <path d="M0 22 H100" />
+      <path d={CQ_WAVEFORM.line} />
+      <path className="bursts" d={CQ_WAVEFORM.bursts} />
     </svg>
   );
 }
