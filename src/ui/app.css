@@ -653,10 +653,56 @@ button {
 .lamp-toggle:disabled {
   cursor: not-allowed;
 }
+/* One choice of two: joined halves, exactly one lit. */
+.split-choice {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+}
+.split-choice label {
+  position: relative; /* holds the hidden radio, so focusing it doesn't scroll the page */
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.55rem 0.6rem;
+  border-radius: 7px;
+  color: var(--phosphor-dim);
+  font-size: 0.8rem;
+  letter-spacing: 0.05em;
+  cursor: pointer;
+}
+.split-choice label + label {
+  border-left: 1px solid var(--edge);
+}
+.split-choice label:has(:checked) {
+  color: var(--phosphor);
+  background: var(--edge);
+}
+.split-choice label:has(:focus-visible) {
+  outline: 2px solid var(--phosphor);
+  outline-offset: 2px;
+}
+.split-choice .lamp {
+  margin: 0;
+  flex: none;
+}
+.split-choice label:not(:has(:checked)) .lamp {
+  box-shadow: inset 0 0 0 1px var(--phosphor-dim);
+}
+.split-choice small {
+  display: block;
+  font-size: 0.75rem;
+  letter-spacing: 0;
+}
 .panel-section {
   display: flex;
   flex-direction: column;
   gap: 0.6rem;
+}
+.settings .panel-section {
+  margin-top: 1.25rem; /* on top of the page gap, to set the sections apart */
 }
 .panel-section h2 {
   font-size: 0.75rem;

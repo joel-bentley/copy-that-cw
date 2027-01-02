@@ -412,23 +412,44 @@ function SettingsScreen({ progress, onBack }: { progress: Progress; onBack: () =
           />
         </section>
         <section className="panel-section">
-          <h2>SPOKEN ANSWER</h2>
-          <button
-            role="switch"
-            aria-checked={settings.natoWords}
-            aria-describedby="nato-words-note"
-            className="lamp-toggle"
-            onClick={() => change({ natoWords: !settings.natoWords })}
+          <h2 id="letter-speech">MISSED LETTERS ARE SPOKEN AS</h2>
+          <div
+            role="radiogroup"
+            aria-labelledby="letter-speech"
+            aria-describedby="letter-speech-note"
+            className="split-choice"
           >
-            <i className={settings.natoWords ? 'lamp on' : 'lamp'} />
-            NATO WORDS
-          </button>
-          <p className="note" id="nato-words-note">
-            After a miss, say “Kilo” instead of “K”.
+            {[
+              { natoWords: false, label: 'LETTER NAME', example: '“K”' },
+              { natoWords: true, label: 'NATO WORD', example: '“Kilo”' },
+            ].map(({ natoWords, label, example }) => {
+              const chosen = settings.natoWords === natoWords;
+              return (
+                <label key={label}>
+                  <input
+                    type="radio"
+                    name="letter-speech"
+                    className="visually-hidden"
+                    checked={chosen}
+                    onChange={() => change({ natoWords })}
+                  />
+                  <i className={chosen ? 'lamp on' : 'lamp'} />
+                  <span>
+                    {label} <small>{example}</small>
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+          <p className="note" id="letter-speech-note">
+            The app says the answer after a miss. You can answer either way.
           </p>
         </section>
         <section className="panel-section lessons">
-          <h2>LICW BEGINNERS' CAROUSEL</h2>
+          <h2>CHARACTERS TO PRACTICE</h2>
+          <p className="note">
+            Turn on one or more lessons from the Long Island CW Club (LICW) Beginners' Carousel.
+          </p>
           {LESSONS_BY_BLOCK.map(({ block, lessons }) => (
             <fieldset key={block} className="lesson-block">
               <legend className="visually-hidden">{block}</legend>
@@ -451,7 +472,6 @@ function SettingsScreen({ progress, onBack }: { progress: Progress; onBack: () =
               })}
             </fieldset>
           ))}
-          <p className="note">Changes apply from the next session.</p>
         </section>
 
         <MishearingList key={revision} progress={progress} />

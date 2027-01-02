@@ -10,7 +10,7 @@ It's an installable web app (PWA) and works offline once loaded. It has been tes
 
 - Press **Play**. The app plays a character as a tone and listens for your answer.
 - Say the character: the letter name ("K") or the NATO word ("Kilo"), the number ("Nine" or "Niner"), the symbol name ("slash", "question mark"), or the prosign name ("end of message", "break").
-- **Right:** a short chime. **Wrong or too slow:** the app says the answer. Letters are said by name ("K"), or by NATO word ("Kilo") if you turn on **NATO words** in Settings. You can answer with either, whichever you choose.
+- **Right:** a short chime. **Wrong or too slow:** the app says the answer. Letters are said by name ("K"), or by NATO word ("Kilo") if you choose **NATO word** in Settings. You can answer with either, whichever you choose.
 - If the app heard you wrong, press the **I was right** button or just say **"right"** ("I was right", "that's right") before the next character.
 - You have 2 seconds to start answering. Characters you miss or are slow to recognize come up more often.
 
