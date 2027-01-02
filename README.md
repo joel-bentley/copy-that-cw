@@ -1,24 +1,24 @@
 # Copy That
 
-A Morse code trainer for **Instant Character Recognition (ICR)**: knowing each character from its sound straight away, without counting dits and dahs. The app plays one character, you say what it was out loud, and it tells you if you were right.
+A Morse code trainer for **Instant Character Recognition (ICR)**. I created this app to make it easier for me to practice Morse code and give me an opportunity to experiment with Claude Code.
 
 **Try it:** https://joel-bentley.github.io/copy-that-cw/
 
-It's an installable web app (PWA) and works offline once loaded. It's built mainly for iPhone Safari with AirPods, and also runs in Chrome on Android.
+It's an installable web app (PWA) and works offline once loaded. It has been tested on iPhone Safari both with and without headphones. It might also run in Chrome on Android but I have not yet tested this.
 
 ## How it works
 
 - Press **Play**. The app plays a character as a tone and listens for your answer.
-- Say the character: the NATO word ("Kilo"), the letter name ("K"), the number ("Nine" or "Niner"), or the symbol name ("slash", "question mark").
+- Say the character: the letter name ("K") or the NATO word ("Kilo"), the number ("Nine" or "Niner"), the symbol name ("slash", "question mark"), or the prosign name ("end of message", "break").
 - **Right:** a short chime. **Wrong or too slow:** the app says the answer.
-- If the app heard you wrong, say **"right"** ("I was right", "that's right") or press **I was right** before the next character. Saying the character again doesn't count.
-- The time limit adapts to keep you at about 85% correct. Characters you find harder come up more often.
+- If the app heard you wrong, press the **I was right** button or just say **"right"** ("I was right", "that's right") before the next character.
+- You have 2 seconds to start answering. Characters you miss or are slow to recognize come up more often.
 
-It covers A–Z, 0–9 and `. , / ?`. You can set the speed (20–40 WPM), the tone pitch, the session length and which character groups are on. Progress is stored on your device only. There are no accounts.
+It covers A–Z, 0–9, `. , / ?` and the prosigns AR, SK, BT and BK. They are grouped into the lessons of the Long Island CW Club (LICW) Beginners' Carousel. The app starts with just the first lesson (R, E, A), and you can turn on any others in Settings. You can also set the speed (20–40 WPM), the tone pitch and the session length. Progress is stored on your device only. There are no accounts.
 
 ### Before you start
 
-- **Use headphones.** Everything, overturning a miss included, works by voice. Through speakers, the spoken answers reach the mic and make each miss slower.
+- **Headphones Recommended.** Everything, overturning a miss included, works by voice. Through speakers, the spoken answers could reach the mic and make each miss slower, but this hasn't been confirmed.
 - **Microphone:** allow it when asked. iOS asks once each time the app is opened.
 - **iPhone:** speech recognition uses Apple's dictation, so turn on Dictation in **Settings → General → Keyboard**.
 - To install it, use **Share → Add to Home Screen** in Safari, or **Install app** in Chrome.
@@ -44,12 +44,12 @@ Pushing to `main` runs the tests, builds the app and deploys it to GitHub Pages 
 
 | Path | What's there |
 | --- | --- |
-| [src/core/](src/core/) | Logic in plain TypeScript, with no browser APIs: Morse timing, the scheduler, the adaptive time limit, answer matching |
+| [src/core/](src/core/) | Logic in plain TypeScript, with no browser APIs: Morse timing, the lessons, the scheduler, stats, answer matching |
 | [src/browser/](src/browser/) | Web Audio, the microphone, speech recognition, wake lock, and the spoken-answer clips |
 | [src/ui/](src/ui/) | The React screens |
 | [pwa/](pwa/) | The Vite plugin that makes the service worker and the app icon |
 | [scripts/spoken-answers.ts](scripts/spoken-answers.ts) | Makes the spoken-answer clips |
-| [spike/](spike/) | Test pages for the speech and audio tests on the phone |
+| [spike/](spike/) | Test pages and scripts for trying out speech, audio and reaction time |
 
 ### Spoken answers
 
