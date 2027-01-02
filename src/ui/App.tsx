@@ -59,7 +59,11 @@ function Baseline() {
 export function App({ engine, progress, screens }: Core & { screens: ScreenHistory }) {
   const view = useSyncExternalStore(engine.subscribe, engine.getView);
   const screen = useSyncExternalStore(screens.subscribe, screens.current);
-  useLayoutEffect(() => window.scrollTo(0, 0), [screen]); // each screen opens at its top
+  // Each screen opens at its top. The braces matter: in newer Chromium scrollTo returns a promise,
+  // and React would take a returned value for the effect's clean-up and crash.
+  useLayoutEffect(() => {
+    window.scrollTo(0, 0);
+  }, [screen]);
 
   if (view.phase === 'idle' && screen === 'stats') {
     return (
