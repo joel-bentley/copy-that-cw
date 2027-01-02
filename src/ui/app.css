@@ -104,6 +104,32 @@ button {
 :root:has(.top-bar) {
   scroll-padding-top: calc(env(safe-area-inset-top) + 3.5rem);
 }
+/*
+ * Home: spare height goes first to the gaps above and below the CRT, equally. Past their maximum,
+ * the whole group is centred. The bezel covers 12px of each gap, so the visible gap runs from 8px to 32px.
+ */
+.home {
+  justify-content: center;
+}
+.home::before,
+.home::after {
+  content: '';
+  flex: 1 1 0;
+  max-height: 1.5rem;
+  /* Cancels the extra flex gap that the spacer itself brings. */
+  margin-top: -1.25rem;
+}
+/* Puts ::before just above the CRT and ::after just below it; everything else keeps its place. */
+.home > .readouts {
+  order: -3;
+}
+.home::before {
+  order: -2;
+}
+.home > .crt,
+.home::after {
+  order: -1;
+}
 .session {
   justify-content: space-between;
 }
